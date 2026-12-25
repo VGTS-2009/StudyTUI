@@ -1,0 +1,230 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>studytui: terminal study manager</title>
+<style>
+:root{color-scheme:light;--bg:#f6f8f5;--fg:#1d2b1f;--hi:#0a6b2d;--box:#e8eee6;--line:#b7c8b5}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#0b100c;--fg:#c8e6c9;--hi:#4ade80;--box:#121a14;--line:#2a3d2e}}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.6 ui-monospace,Menlo,Consolas,monospace}
+main{max-width:860px;margin:auto;padding:16px}h1,h2,h3,a,summary{color:var(--hi)}h2{border-bottom:1px dashed var(--line);margin-top:2em}
+nav{position:sticky;top:0;background:var(--box);border-bottom:1px solid var(--line);padding:8px 16px;display:flex;gap:16px;flex-wrap:wrap}
+pre,.p,.box{background:var(--box);border:1px solid var(--line);padding:10px;overflow-x:auto}.p{margin:8px 0}summary{cursor:pointer}summary span{color:var(--fg)}
+table{border-collapse:collapse;display:block;overflow-x:auto}td,th{border:1px solid var(--line);padding:4px 8px}
+.btn{display:inline-block;border:1px solid var(--hi);padding:6px 14px;margin:4px 8px 4px 0;text-decoration:none}
+input,button{font:inherit;background:var(--bg);color:var(--fg);border:1px solid var(--line);padding:6px}input{width:100%;box-sizing:border-box}
+</style></head><body>
+<nav><a href="#install">[install]</a><a href="#guide">[guide]</a><a href="#plugins">[plugins]</a></nav><main>
+<h1>&gt; studytui_</h1><p>A lightweight study manager for your terminal. Linux, macOS, Windows.</p>
+<h2 id="install">$ install</h2><div class="box"><a class="btn" id="repo">[ Get it on Git ]</a><a class="btn" id="zip">[ Download ZIP ]</a>
+<pre id="clone"></pre><p>Then follow the steps for your system below.</p></div>
+<section id="guide"><h1>studytui</h1>
+<p>A lightweight study manager for the terminal: subjects, tasks, exams, assignments, projects, notes, a timer, Grok AI, themes and Lua plugins. Mouse and keyboard both work. Runs on Linux, macOS and Windows.</p>
+<h2>1. Install</h2>
+<p>You need two folders side by side: <code>studytui</code> (app) and <code>studytui-plugins</code>.</p>
+<h3>Linux</h3>
+<ol>
+<li>Install a C compiler and Rust:
+   - Debian/Ubuntu: <code>sudo apt install build-essential</code>
+   - Fedora: <code>sudo dnf install gcc make</code>
+   - Arch: <code>sudo pacman -S base-devel</code>
+   - Rust: get rustup from https://rustup.rs</li>
+<li>Run:</li>
+</ol>
+<pre><code>   sh studytui/install.sh
+   sh studytui-plugins/install.sh
+</code></pre>
+<ol start="3">
+<li>If you see <code>studytui: command not found</code>:</li>
+</ol>
+<pre><code>   echo 'export PATH=&quot;$HOME/.cargo/bin:$PATH&quot;' &gt;&gt; ~/.bashrc &amp;&amp; source ~/.bashrc
+</code></pre>
+<h3>macOS</h3>
+<ol>
+<li><code>xcode-select --install</code>, then install Rust from https://rustup.rs</li>
+<li>Run the two <code>sh</code> commands above.</li>
+<li>If the command is not found, use the PATH line above with <code>~/.zshrc</code> instead of <code>~/.bashrc</code>.</li>
+<li>If theme colors look wrong in Terminal, use iTerm2, WezTerm, Ghostty or kitty.</li>
+</ol>
+<h3>Windows 10/11</h3>
+<ol>
+<li>Install <strong>Visual Studio Build Tools</strong> with "Desktop development with C++".</li>
+<li>Install Rust from https://rustup.rs</li>
+<li>In PowerShell, from the folder holding both folders:</li>
+</ol>
+<pre><code>   powershell -ExecutionPolicy Bypass -File studytui\install.ps1
+   powershell -ExecutionPolicy Bypass -File studytui-plugins\install.ps1
+</code></pre>
+<ol start="4">
+<li>Open a new <strong>Windows Terminal</strong> window and run <code>studytui</code>.</li>
+</ol>
+<h2>2. First steps</h2>
+<ol>
+<li>Open <strong>Subjects</strong>, press <code>a</code> and add a subject.</li>
+<li>Add tasks and exams. Dates are <code>YYYY-MM-DD</code>, or <code>+3</code> for three days from now.</li>
+<li><strong>Home</strong> shows unfinished items that are overdue or due within 14 days.</li>
+<li>Click a subject in the sidebar to see only its items. Click <strong>All</strong> to go back.</li>
+</ol>
+<h2>3. Controls</h2>
+<table>
+<thead>
+<tr>
+<th>Key</th>
+<th>Action</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>a</code></td>
+<td>Add (on Grok: ask)</td>
+</tr>
+<tr>
+<td><code>e</code> / <code>Enter</code></td>
+<td>Edit or open</td>
+</tr>
+<tr>
+<td><code>d</code></td>
+<td>Delete</td>
+</tr>
+<tr>
+<td><code>Space</code></td>
+<td>Mark done</td>
+</tr>
+<tr>
+<td><code>+</code></td>
+<td>Progress +10%</td>
+</tr>
+<tr>
+<td><code>p</code></td>
+<td>Pin (on Timer: pause)</td>
+</tr>
+<tr>
+<td><code>/</code></td>
+<td>Search (empty clears)</td>
+</tr>
+<tr>
+<td><code>g</code></td>
+<td>Ask Grok</td>
+</tr>
+<tr>
+<td><code>o</code></td>
+<td>Start Pomodoro</td>
+</tr>
+<tr>
+<td><code>t</code></td>
+<td>Theme</td>
+</tr>
+<tr>
+<td><code>:</code></td>
+<td>Command menu</td>
+</tr>
+<tr>
+<td><code>Tab</code></td>
+<td>Next tab</td>
+</tr>
+<tr>
+<td><code>q</code></td>
+<td>Quit</td>
+</tr>
+</tbody>
+</table>
+<p>Mouse: click tabs, subjects and buttons; click a selected row again to open it; wheel scrolls.</p>
+<h2>4. Notes</h2>
+<p>Select a note and press <code>Enter</code> to edit it. The editor is <code>$EDITOR</code>, else nano (Linux, macOS) or Notepad (Windows). Save and close to return. Write <code>[[Other note title]]</code> to link notes.</p>
+<h2>5. Timer</h2>
+<p>On the <strong>Timer</strong> tab press <code>a</code> and type <code>[day] [time] minutes label</code>:
+- <code>45 Physics</code> (start by hand)
+- <code>14:30 45 Physics</code> (daily)
+- <code>Mon 09:00 60 Maths</code> (Mondays)</p>
+<p><code>Enter</code> start, <code>o</code> Pomodoro, <code>p</code> pause, <code>s</code> skip, <code>x</code> stop, <code>d</code> delete the selected block. Timed blocks start only while the app is open and the timer is idle.</p>
+<h2>6. Configuration</h2>
+<p>Edit <code>.studytui/config.txt</code> in your home folder, then choose <strong>Reload config</strong> from <code>:</code>.</p>
+<pre><code>tabs = Home, Subjects, Tasks, Notes, Timer, Plugins
+show_clock = true
+show_timer = true
+title = My Study
+pomodoro = 25 5 15 4
+</code></pre>
+<p>The last line means work, short break, long break (minutes) and rounds.</p>
+<h2>7. Themes</h2>
+<p>Press <code>t</code>. To make your own, save <code>.studytui/themes/mine.json</code> and restart:</p>
+<pre><code>{&quot;bg&quot;:&quot;101010&quot;,&quot;fg&quot;:&quot;eeeeee&quot;,&quot;accent&quot;:&quot;ffaa00&quot;,&quot;bar&quot;:&quot;222222&quot;,&quot;sel&quot;:&quot;444444&quot;,&quot;warn&quot;:&quot;ff5555&quot;}
+</code></pre>
+<h2>8. Plugins</h2>
+<p>On the <strong>Plugins</strong> tab, click a name to turn it on or off and a command to run it. For note commands, select a note in Notes first.</p>
+<table>
+<thead>
+<tr>
+<th>Plugin</th>
+<th>Use</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>media_sync</td>
+<td>Attach pictures and PDFs, simple formulae, Google Drive push/pull</td>
+</tr>
+<tr>
+<td>revision, leitner, flashcards</td>
+<td>Spaced review. Card lines: <code>question :: answer</code></td>
+</tr>
+<tr>
+<td>focus, countdown</td>
+<td>Focus sessions, open task count</td>
+</tr>
+<tr>
+<td>exam_planner, exam_banner</td>
+<td>Plan topics before an exam, days left</td>
+</tr>
+<tr>
+<td>daily_planner, syllabus, timetable</td>
+<td>Planning</td>
+</tr>
+<tr>
+<td>attendance, grades, past_papers</td>
+<td>Records and calculations</td>
+</tr>
+<tr>
+<td>mistake_log, feynman</td>
+<td>Learn from gaps</td>
+</tr>
+<tr>
+<td>citations, calendar_export, weekly_report</td>
+<td>References, <code>.ics</code> file, summary</td>
+</tr>
+<tr>
+<td>backup, git_sync, units</td>
+<td>Daily data copy, version history, converter</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Only install plugins you trust. They can read, change and run things on your computer.</strong></p>
+<h3>Google Drive</h3>
+<p>Install rclone, run <code>rclone config</code> and create a Google Drive remote named <code>gdrive</code>. Pull before you start, push when you finish. Edits are not merged.</p>
+<h3>Git</h3>
+<p>Install git and set <code>user.name</code> and <code>user.email</code>. To upload, add your own <strong>private</strong> remote inside <code>.studytui</code>.</p>
+<h3>Write a plugin</h3>
+<p>Save a <code>.lua</code> file in <code>.studytui/plugins/</code> and restart:</p>
+<pre><code class="language-lua">study.command(&quot;Say hello&quot;, function()
+  study.ask(&quot;Your name&quot;, function(n) study.notify(&quot;Hello &quot; .. n) end)
+end)
+</code></pre>
+<p>Also available: <code>study.home(fn)</code>, <code>study.add(kind, title, subject, due)</code>, <code>study.show(title, lines)</code>, <code>study.lines/write/append(name, ...)</code>, <code>study.open(path)</code>, <code>study.data</code>, <code>study.current</code>, <code>study.dir</code>, <code>study.os</code>.</p>
+<h2>9. Grok AI (optional, paid API)</h2>
+<p>Get a key from xAI, then set it before starting:
+- Linux/macOS: <code>export XAI_API_KEY="key"</code> (add to your shell file to keep it)
+- Windows: <code>setx XAI_API_KEY "key"</code>, then open a new terminal</p>
+<p><code>GROK_MODEL</code> changes the model. Your questions are sent to xAI.</p>
+<h2>10. Data, backup and removal</h2>
+<p>Everything is in <code>.studytui</code> in your home folder. Copy it to back up or move computers. To uninstall, run <code>cargo uninstall studytui</code>, then delete that folder if you no longer want your data.</p>
+<h2>11. Troubleshooting</h2>
+<ul>
+<li><strong>Build fails on <code>lua</code>:</strong> the C compiler or Build Tools are missing.</li>
+<li><strong>"Enlarge terminal":</strong> make the window at least 60x16.</li>
+<li><strong>Plugins tab empty:</strong> run the plugin installer, then restart.</li>
+<li><strong>Attachment or sync fails on Windows:</strong> try a folder path with only English characters.</li>
+</ul></section>
+<h2 id="plugins">$ plugins</h2><input id="q" placeholder="filter plugins..." aria-label="Filter plugins"><details class=p><summary>$ core/media_sync <span># Pictures, PDFs, formulae and Google Drive sync</span></summary><p><b>Commands:</b> Attach picture; Attach PDF; Open attachment; Add formula (LaTeX); Drive: push (upload); Drive: pull (download)</p><p><b>How to use:</b> Select a note in Notes, open Plugins and run a command. For attachments, paste the file path. For formulae type LaTeX such as E = mc^2. Pull before studying and push afterwards.</p><p><b>Data / needs:</b> files/ . Sync needs rclone with a remote named gdrive</p></details><details class=p><summary>$ core/revision <span># Creates review tasks 1, 3, 7 and 14 days ahead</span></summary><p><b>Commands:</b> Plan spaced revision</p><p><b>How to use:</b> Run it and type the topic. Tick the tasks off as you revise.</p><p><b>Data / needs:</b> Tasks</p></details><details class=p><summary>$ core/flashcards <span># Quiz from a note</span></summary><p><b>Commands:</b> Flashcard quiz (selected note)</p><p><b>How to use:</b> Write one card per line as question :: answer, select the note, run the quiz and type any answer to see the correct one.</p><p><b>Data / needs:</b> Nothing saved</p></details><details class=p><summary>$ core/focus <span># Logs focus sessions</span></summary><p><b>Commands:</b> Focus: start; Focus: stop</p><p><b>How to use:</b> Start before studying and stop after. Today&#x27;s total shows on Home.</p><p><b>Data / needs:</b> focus.txt</p></details><details class=p><summary>$ core/countdown <span># Open task count on Home</span></summary><p><b>Commands:</b> Add revision task for tomorrow</p><p><b>How to use:</b> The count appears by itself. The command adds one task due tomorrow.</p><p><b>Data / needs:</b> Tasks</p></details><details class=p><summary>$ extra/exam_planner <span># Spreads topics over the days before an exam</span></summary><p><b>Commands:</b> Exam planner: split syllabus</p><p><b>How to use:</b> Add a future exam first, pick its number, then list topics separated by commas.</p><p><b>Data / needs:</b> Tasks</p></details><details class=p><summary>$ extra/attendance <span># Class attendance with a 75% warning</span></summary><p><b>Commands:</b> Attendance: mark; Attendance: summary</p><p><b>How to use:</b> Mark with the subject then p (present) or a (absent), e.g. Physics p. Change MIN in the file for another limit.</p><p><b>Data / needs:</b> files/attendance.txt</p></details><details class=p><summary>$ extra/grades <span># GPA and final exam marks</span></summary><p><b>Commands:</b> Grades: GPA; Grades: marks needed in final</p><p><b>How to use:</b> GPA: enter credits:points pairs, e.g. 4:9, 3:8. Final: current, final weight, target, e.g. 70 40 80.</p><p><b>Data / needs:</b> Nothing saved</p></details><details class=p><summary>$ extra/timetable <span># Weekly classes, today&#x27;s on Home</span></summary><p><b>Commands:</b> Timetable: add class; Timetable: show week; Timetable: remove class</p><p><b>How to use:</b> Add as Mon 09:00 Physics. Remove by its number.</p><p><b>Data / needs:</b> files/timetable.txt</p></details><details class=p><summary>$ extra/citations <span># Simple BibTeX reference list</span></summary><p><b>Commands:</b> Citations: add; Citations: list</p><p><b>How to use:</b> Enter key, authors, title, year with | between them.</p><p><b>Data / needs:</b> files/references.bib</p></details><details class=p><summary>$ extra/calendar_export <span># Exports open dated items</span></summary><p><b>Commands:</b> Calendar: export .ics</p><p><b>How to use:</b> Run it, then import the file into your calendar app. Export again after changes.</p><p><b>Data / needs:</b> calendar.ics</p></details><details class=p><summary>$ extra/weekly_report <span># Focus time and tasks by subject</span></summary><p><b>Commands:</b> Weekly report</p><p><b>How to use:</b> Focus minutes cover 7 days. Task completion covers all time.</p><p><b>Data / needs:</b> Nothing saved</p></details><details class=p><summary>$ study/leitner <span># Flashcards in five boxes</span></summary><p><b>Commands:</b> Leitner: review selected note</p><p><b>How to use:</b> Cards are question :: answer lines. Press Enter to reveal, answer y or n. Correct cards return after 2, 4, 8 or 16 days, wrong ones after 1. Keep cards short.</p><p><b>Data / needs:</b> files/leitner.txt</p></details><details class=p><summary>$ study/mistake_log <span># Record and review mistakes</span></summary><p><b>Commands:</b> Mistakes: add; Mistakes: review</p><p><b>How to use:</b> Enter subject, question and the reason.</p><p><b>Data / needs:</b> files/mistakes.txt</p></details><details class=p><summary>$ study/feynman <span># Explain a topic to find gaps</span></summary><p><b>Commands:</b> Feynman check</p><p><b>How to use:</b> Name the topic, explain it simply, then list gaps. A gap becomes a task.</p><p><b>Data / needs:</b> files/feynman.txt</p></details><details class=p><summary>$ study/past_papers <span># Past paper scores</span></summary><p><b>Commands:</b> Past paper: add; Past paper: progress</p><p><b>How to use:</b> Enter subject, score, maximum, minutes, e.g. Physics 62 80 150.</p><p><b>Data / needs:</b> files/papers.txt</p></details><details class=p><summary>$ planning/daily_planner <span># Three most urgent items</span></summary><p><b>Commands:</b> Daily planner: top 3</p><p><b>How to use:</b> Run it each morning.</p><p><b>Data / needs:</b> Nothing saved</p></details><details class=p><summary>$ planning/syllabus <span># Chapter checklist with percentages</span></summary><p><b>Commands:</b> Syllabus: add chapter; Syllabus: tick / progress</p><p><b>How to use:</b> Add as Physics: Optics. Enter a number to tick or untick it.</p><p><b>Data / needs:</b> files/syllabus.txt</p></details><details class=p><summary>$ planning/exam_banner <span># Next exam countdown on Home</span></summary><p><b>Commands:</b> (automatic)</p><p><b>How to use:</b> Add an exam with a date.</p><p><b>Data / needs:</b> Nothing saved</p></details><details class=p><summary>$ utils/backup <span># Daily copy of data.json</span></summary><p><b>Commands:</b> (automatic)</p><p><b>How to use:</b> Runs when plugins load. To restore, close the app and copy a backup over data.json. Notes are not included.</p><p><b>Data / needs:</b> backups/</p></details><details class=p><summary>$ utils/git_sync <span># Version history</span></summary><p><b>Commands:</b> Git: save version</p><p><b>How to use:</b> Run after a study session. Add a private remote to upload.</p><p><b>Data / needs:</b> Needs git with user.name and user.email set</p></details><details class=p><summary>$ utils/units <span># Unit converter and constants</span></summary><p><b>Commands:</b> Units: convert; Units: physics constants</p><p><b>How to use:</b> Type e.g. 10 km mi. Length: km m cm mi ft in. Mass: kg g lb.</p><p><b>Data / needs:</b> Nothing saved</p></details>
+</main><script>
+const REPO="https://github.com/YOUR-USERNAME/studytui"; // <- change this one line
+repo.href=REPO; zip.href=REPO+"/archive/refs/heads/main.zip";
+clone.textContent="git clone "+REPO+".git\ncd studytui";
+q.oninput=()=>document.querySelectorAll(".p").forEach(d=>d.hidden=!d.textContent.toLowerCase().includes(q.value.toLowerCase()));
+document.querySelectorAll("pre").forEach(p=>{const b=document.createElement("button");b.textContent="copy";const t=()=>p.textContent;const s=t();b.onclick=()=>navigator.clipboard.writeText(p.id?t():s).then(()=>b.textContent="copied");p.after(b)});
+</script></body></html>

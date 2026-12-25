@@ -1,0 +1,17 @@
+[package]
+name = "studytui"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+crossterm = "0.28"
+serde_json = "1"
+chrono = "0.4"
+ureq = { version = "2", features = ["json"] }
+mlua = { version = "0.10", features = ["lua54", "vendored", "serialize"] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+strip = true
+codegen-units = 1
