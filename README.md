@@ -133,12 +133,9 @@ end)
 ```
 Also available: `study.home(fn)`, `study.add(kind, title, subject, due)`, `study.show(title, lines)`, `study.lines/write/append(name, ...)`, `study.open(path)`, `study.data`, `study.current`, `study.dir`, `study.os`.
 
-## 9. Grok AI (optional, paid API)
-Get a key from xAI, then set it before starting:
-- Linux/macOS: `export XAI_API_KEY="key"` (add to your shell file to keep it)
-- Windows: `setx XAI_API_KEY "key"`, then open a new terminal
+## 9. Groq AI (optional)
+Now in erlier version we used paid grok AI cause I was dumb the free AI token of nominal open models we available in groq a different last letter very good i guess ! Now with version 0.2.0 you will get a inbuilt easy to enter API key directly in the main app without hassle !
 
-`GROK_MODEL` changes the model. Your questions are sent to xAI.
 
 ## 10. Data, backup and removal
 Everything is in `.studytui` in your home folder. Copy it to back up or move computers. To uninstall, run `cargo uninstall studytui`, then delete that folder if you no longer want your data.
@@ -148,6 +145,9 @@ Everything is in `.studytui` in your home folder. Copy it to back up or move com
 - **"Enlarge terminal":** make the window at least 60x16.
 - **Plugins tab empty:** run the plugin installer, then restart.
 - **Attachment or sync fails on Windows:** try a folder path with only English characters.
+  
+## Updating
+Now for all fresh install of the software since the program still doesnt have full fledged updation mechanishm which I will soon fix ! Please make sure after install go to rease section and retrive the .sh update file and run it it will get the latest changes and bring it right to you ! without much complicated workarounds ! as far as plugin updation there is no current method to update plugins I seriously will need to check its working but for now plugins are more one time feature addition need something else try a different plugin if any of you have intuitve mechnism please suggest it !
 
 ## Full plugin guide
 See [studytui-plugins/README.md](studytui-plugins/README.md).
