@@ -65,7 +65,7 @@ You need two folders side by side: `studytui` (app) and `studytui-plugins`.
 Mouse: click tabs, subjects and buttons; click a selected row again to open it; wheel scrolls.
 
 ## 4. Notes
-Select a note and press `Enter` to edit it. The editor is `$EDITOR`, else nano (Linux, macOS) or Notepad (Windows). Save and close to return. Write `[[Other note title]]` to link notes.
+Select a note and press `Enter` to edit it. The editor is `$EDITOR` (flags are fine, e.g. `code -w`), else nano (Linux, macOS) or Notepad (Windows). Save and close to return. Write `[[Other note title]]` to link notes. Deleting a note moves its text to `.studytui/backups/deleted-<id>.md`.
 
 ## 5. Timer
 On the **Timer** tab press `a` and type `[day] [time] minutes label`:
@@ -73,7 +73,7 @@ On the **Timer** tab press `a` and type `[day] [time] minutes label`:
 - `14:30 45 Physics` (daily)
 - `Mon 09:00 60 Maths` (Mondays)
 
-`Enter` start, `o` Pomodoro, `p` pause, `s` skip, `x` stop, `d` delete the selected block. Timed blocks start only while the app is open and the timer is idle.
+`Enter` start, `o` Pomodoro, `p` pause, `s` skip, `x` stop, `d` delete the selected block. Timed blocks start only while the app is open and the timer is idle. The timer follows the wall clock, so it keeps counting while the device sleeps.
 
 ## 6. Configuration
 Edit `.studytui/config.txt` in your home folder, then choose **Reload config** from `:`.

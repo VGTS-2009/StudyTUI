@@ -6,7 +6,7 @@ study.command("Syllabus: tick / progress", function()
   for i, l in ipairs(t) do
     local d, s, c = l:match("^(%d)\t(.-):%s*(.*)$")
     if d then
-      menu[#menu+1] = i .. (d == "1" and "[x] " or "[ ] ") .. c
+      menu[#menu+1] = i .. (d == "1" and ".[x] " or ".[ ] ") .. c
       sum[s] = sum[s] or {0, 0}; sum[s][1] = sum[s][1] + tonumber(d); sum[s][2] = sum[s][2] + 1
     end
   end
