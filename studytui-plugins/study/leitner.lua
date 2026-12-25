@@ -3,10 +3,13 @@ study.command("Leitner: review selected note", function()
   local box, due, cards = {}, {}, {}
   for _, l in ipairs(study.lines("leitner")) do local q, b, d = l:match("^(.-)\t(%d)\t(%S+)$"); if q then box[q], due[q] = tonumber(b), d end end
   local today = os.date("%Y-%m-%d")
-  for l in io.lines(study.current.path) do
+  local f = io.open(study.current.path)
+  if not f then return study.notify("This note is empty") end
+  for l in f:lines() do
     local q, a = l:match("^(.-)%s*::%s*(.+)$")
     if q and (due[q] or "") <= today then cards[#cards+1] = {q, a} end
   end
+  f:close()
   local function save()
     local out = {}; for q, b in pairs(box) do out[#out+1] = q .. "\t" .. b .. "\t" .. due[q] end
     study.write("leitner", out)

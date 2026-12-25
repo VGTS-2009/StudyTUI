@@ -6,8 +6,9 @@ edition = "2021"
 [dependencies]
 crossterm = "0.28"
 serde_json = "1"
-chrono = "0.4"
-ureq = { version = "2", features = ["json"] }
+# Only what we use: smaller binary = fewer pages mapped into RAM.
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+ureq = { version = "2", default-features = false, features = ["json", "tls"] }
 mlua = { version = "0.10", features = ["lua54", "vendored", "serialize"] }
 
 [profile.release]

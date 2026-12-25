@@ -18,9 +18,16 @@ local function attach(kind, exts)
     if not exts[ext] then return study.notify("Not a " .. kind .. " file") end
     local src = io.open(path, "rb")
     if not src then return study.notify("File not found: " .. path) end
-    local bytes = src:read("a"); src:close()
     local name = os.time() .. "-" .. path:match("[^/\\]+$"):gsub("[^%w%.%-_]", "_")
-    local out = assert(io.open(study.dir .. "/files/" .. name, "wb")); out:write(bytes); out:close()
+    local out = io.open(study.dir .. "/files/" .. name, "wb")
+    if not out then src:close(); return study.notify("Cannot write to files folder") end
+    -- copy in 64 KB chunks: a big PDF is never held in memory at once
+    while true do
+      local chunk = src:read(65536)
+      if not chunk then break end
+      out:write(chunk)
+    end
+    src:close(); out:close()
     append(n, "[" .. kind .. "](../files/" .. name .. ")")
     study.notify("Attached " .. name)
   end)
@@ -33,8 +40,10 @@ study.command("Open attachment", function()
   local n = note(); if not n then return end
   local f = io.open(n.path); if not f then return study.notify("Note has no attachments") end
   local files, menu = {}, {}
-  for name in f:read("a"):gmatch("%]%(%.%./files/([%w%.%-_]+)%)") do
-    files[#files+1] = name; menu[#menu+1] = #files .. "=" .. name:gsub("^%d+%-", "")
+  for line in f:lines() do
+    for name in line:gmatch("%]%(%.%./files/([%w%.%-_]+)%)") do
+      files[#files+1] = name; menu[#menu+1] = #files .. "=" .. name:gsub("^%d+%-", "")
+    end
   end
   f:close()
   local function open(i)

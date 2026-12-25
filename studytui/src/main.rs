@@ -1,14 +1,31 @@
-use chrono::{Duration as Days, Local, NaiveDate};
-use crossterm::{cursor, event::{self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEventKind, MouseButton, MouseEventKind}, execute, queue, style::{Color, Print, SetBackgroundColor, SetForegroundColor}, terminal::{self, EnterAlternateScreen, LeaveAlternateScreen}};
+use chrono::{Duration as Days, Local, NaiveDate, Timelike};
+use crossterm::{cursor, event::{self, Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind}, execute, queue, style::{Color, Print, SetBackgroundColor, SetForegroundColor}, terminal::{self, EnterAlternateScreen, LeaveAlternateScreen}};
 use mlua::{Function, Lua, LuaSerdeExt, Table};
 use serde_json::{json, Value};
-use std::{error::Error, fs, io::{self, Write}, path::PathBuf, sync::mpsc, thread, time::{Duration, Instant}};
+use std::{collections::HashMap, error::Error, fs, io::{self, BufRead, BufReader, BufWriter, Write}, path::{Path, PathBuf}, rc::Rc, sync::mpsc, thread, time::{Duration, SystemTime}};
 
 const TABS: [&str; 10] = ["Home", "Subjects", "Tasks", "Exams", "Assignments", "Projects", "Notes", "Grok", "Plugins", "Timer"];
 const KEYS: [&str; 10] = ["", "subjects", "tasks", "exams", "assignments", "projects", "notes", "", "", ""];
 const FIELDS: [&[&str]; 10] = [&[], &["title", "info"], &["title", "subject", "due", "priority"], &["title", "subject", "due", "info"],
     &["title", "subject", "due", "progress"], &["title", "subject", "due", "progress"], &["title", "subject", "tags"], &[], &[], &[]];
-const MORE_THEMES: &str = "catppuccin-frappe 303446 c6d0f5 8caaee 414559 51576d e78284
+// name bg fg accent bar sel warn. Parsed at startup, so no per-theme allocations beyond the name.
+const THEMES: &str = "mocha 1e1e2e cdd6f4 89b4fa 313244 45475a f38ba8
+nord 2e3440 eceff4 88c0d0 3b4252 4c566a bf616a
+light fafafa 303030 005faf e4e4e4 c6dafc c4262e
+dracula 282a36 f8f8f2 bd93f9 21222c 44475a ff5555
+gruvbox 282828 ebdbb2 fabd2f 3c3836 504945 fb4934
+tokyo-night 1a1b26 c0caf5 7aa2f7 24283b 33467c f7768e
+rose-pine 191724 e0def4 c4a7e7 26233a 403d52 eb6f92
+everforest 2d353b d3c6aa a7c080 343f44 475258 e67e80
+solarized-dark 002b36 93a1a1 268bd2 073642 184956 dc322f
+solarized-light fdf6e3 475b62 1f6fa8 eee8d5 ddd6c1 b8282a
+latte eff1f5 4c4f69 1e66f5 dce0e8 bcc0cc d20f39
+monokai 272822 f8f8f2 a6e22e 3e3d32 57584f f92672
+moonlight 17172a e6e3f5 b4a7f5 24243c 3b3a5e f5a0c0
+classic-blue 000080 ffffff ffff55 0000a8 008080 ff7777
+matrix 000000 33ff66 aaffaa 002200 004d1a ffcc00
+high-contrast 000000 ffffff ffff00 222222 0044aa ff4040
+catppuccin-frappe 303446 c6d0f5 8caaee 414559 51576d e78284
 catppuccin-macchiato 24273a cad3f5 c6a0f6 363a4f 494d64 ed8796
 one-dark 282c34 abb2bf 61afef 21252b 3e4451 e06c75
 github-dark 0d1117 c9d1d9 58a6ff 161b22 264f78 f85149
@@ -28,17 +45,23 @@ forest 0f1f17 d7e8d9 6fcf97 173024 265c42 ff8a65
 crimson 1a0b0e f2dede ff5c7a 2d1218 57202e ffb000
 amber-crt 140c00 ffb000 ffd060 241800 4a3200 ff5533
 paper ffffff 000000 0000aa dddddd bbbbbb aa0000";
+const THEME_KEYS: [&str; 6] = ["bg", "fg", "accent", "bar", "sel", "warn"];
 const CONFIG: &str = "# studytui config. Save, then run 'Reload config' from the : menu\ntabs = Home, Subjects, Tasks, Exams, Assignments, Projects, Notes, Timer, Grok, Plugins\nshow_clock = true\nshow_timer = true\ntitle =\n# work, short break, long break (minutes), rounds\npomodoro = 25 5 15 4\n";
+// Hard cap for the plugin VM. A runaway plugin gets a Lua "not enough memory" error instead of eating the device's RAM.
+const LUA_MEM_LIMIT: usize = 48 << 20;
+// Grok history: how many messages we keep in RAM, and how many we send per request.
+const CHAT_KEEP: usize = 60;
+const CHAT_SEND: usize = 20;
 const PRELUDE: &str = r#"study={_cmds={},_names={},_home={},_out={}}
 function study.command(n,f) study._cmds[n]=f; table.insert(study._names,n) end
 function study.home(f) table.insert(study._home,f) end
 function study.notify(m) table.insert(study._out,{"notify",tostring(m)}) end
-function study.add(k,t,s,d) table.insert(study._out,{"add",k,t,s or "",d or ""}) end
-function study.ask(title,f) study._cb=f; table.insert(study._out,{"ask",title}) end
-function study.show(title,lines) local m={"show",title}; for _,l in ipairs(lines) do m[#m+1]=l end; table.insert(study._out,m) end
+function study.add(k,t,s,d) table.insert(study._out,{"add",tostring(k),tostring(t),tostring(s or ""),tostring(d or "")}) end
+function study.ask(title,f) study._cb=f; table.insert(study._out,{"ask",tostring(title)}) end
+function study.show(title,lines) local m={"show",tostring(title)}; for _,l in ipairs(lines) do m[#m+1]=tostring(l) end; table.insert(study._out,m) end
 function study.lines(n) local t,f={},io.open(study.dir.."/files/"..n..".txt"); if f then for l in f:lines() do t[#t+1]=l end; f:close() end; return t end
 function study.write(n,t) local f=assert(io.open(study.dir.."/files/"..n..".txt","w")); for _,l in ipairs(t) do f:write(l.."\n") end; f:close() end
-function study.append(n,l) local t=study.lines(n); t[#t+1]=l; study.write(n,t) end
+function study.append(n,l) local p=study.dir.."/files/"..n..".txt"; local nl,r="",io.open(p,"rb"); if r then if r:seek("end")>0 then r:seek("end",-1); if r:read(1)~="\n" then nl="\n" end end; r:close() end; local f=assert(io.open(p,"a")); f:write(nl..l.."\n"); f:close() end
 function study.q(s) if study.os=="windows" then return '"'..s:gsub('"','')..'"' end return "'"..s:gsub("'","'\\''").."'" end
 function study.open(p) if study.os=="windows" then os.execute('start "" '..study.q(p)) else os.execute((study.os=="macos" and "open " or "xdg-open ")..study.q(p).." >/dev/null 2>&1 &") end end
 function study.reload() table.insert(study._out,{"reload",""}) end"#;
@@ -49,13 +72,15 @@ fn hex(s: &str, d: u32) -> Color {
     let n = u32::from_str_radix(s.trim_start_matches('#'), 16).unwrap_or(d);
     Color::Rgb { r: (n >> 16) as u8, g: (n >> 8) as u8, b: n as u8 }
 }
-fn theme(v: &Value) -> Theme {
-    let c = |k: &str, d| hex(v[k].as_str().unwrap_or(""), d);
-    Theme { bg: c("bg", 0x1e1e2e), fg: c("fg", 0xcdd6f4), accent: c("accent", 0x89b4fa), bar: c("bar", 0x313244), sel: c("sel", 0x45475a), warn: c("warn", 0xf38ba8) }
+fn theme(c: [&str; 6]) -> Theme {
+    let d = [0x1e1e2e, 0xcdd6f4, 0x89b4fa, 0x313244, 0x45475a, 0xf38ba8];
+    let h = |i: usize| hex(c[i], d[i]);
+    Theme { bg: h(0), fg: h(1), accent: h(2), bar: h(3), sel: h(4), warn: h(5) }
 }
-fn s(v: &Value, k: &str) -> String { v[k].as_str().unwrap_or("").to_string() }
-fn left(v: &Value) -> Option<i64> {
-    NaiveDate::parse_from_str(&s(v, "due"), "%Y-%m-%d").ok().map(|d| (d - Local::now().date_naive()).num_days())
+/// Borrowing field read: no allocation (the old version cloned a String on every call, including inside sort comparators).
+fn st<'a>(v: &'a Value, k: &str) -> &'a str { v.get(k).and_then(Value::as_str).unwrap_or("") }
+fn left(v: &Value, today: NaiveDate) -> Option<i64> {
+    NaiveDate::parse_from_str(st(v, "due"), "%Y-%m-%d").ok().map(|d| (d - today).num_days())
 }
 fn date(t: String) -> String {
     match t.strip_prefix('+').and_then(|n| n.parse::<u16>().ok()) {
@@ -63,25 +88,71 @@ fn date(t: String) -> String {
         None => t,
     }
 }
+fn label(v: &Value, k: usize, today: NaiveDate) -> String {
+    let mark = if st(v, "done") == "1" { "[x]" } else if st(v, "pin") == "1" { " * " } else { "[ ]" };
+    let due = match left(v, today) { Some(d) if d < 0 => format!("OVERDUE {}d", -d), Some(0) => "TODAY".into(), Some(d) => format!("in {d}d"), None => String::new() };
+    let mut t = format!("{mark} {:<8} {}  {}  {due}", TABS[k].trim_end_matches('s'), st(v, "title"), st(v, "subject"));
+    if k == 4 || k == 5 {
+        let p = st(v, "progress").parse::<usize>().unwrap_or(0).min(100);
+        t += &format!("  [{:<10}] {p}%", "#".repeat(p / 10));
+    }
+    t
+}
+/// Reads data.json. Refuses (with a helpful message) to start on a damaged file instead of overwriting it.
+fn load_data(p: &Path) -> Result<Value, Box<dyn Error>> {
+    let mut d: Value = match fs::File::open(p) {
+        Ok(f) => serde_json::from_reader(BufReader::new(f))
+            .map_err(|e| format!("{} is damaged ({e}). Restore a copy from the backups folder next to it.", p.display()))?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => json!({}),
+        Err(e) => return Err(e.into()),
+    };
+    if !d.is_object() { return Err(format!("{} is not a studytui data file", p.display()).into()); }
+    for k in KEYS.iter().filter(|k| !k.is_empty()) {
+        match d[*k].as_array_mut() {
+            Some(a) => a.retain(Value::is_object), // non-object items would panic on edit
+            None => d[*k] = json!([]),
+        }
+    }
+    Ok(d)
+}
 
 #[derive(Clone)]
 enum Act { Field { k: usize, idx: Option<usize>, n: usize, item: Value }, Search, Ask, Delete(usize, usize), Theme, Palette, Plugin, Show, Block, Pomo }
 struct Modal { title: String, buf: String, opts: Vec<String>, sel: usize, act: Act }
-#[derive(Clone)]
-enum Hit { Tab(usize), Subject(String), Row(usize), Key(char), Pick(usize) }
+#[derive(Clone, Copy)]
+enum Hit { Tab(usize), Subject(usize), Row(usize), Key(char), Pick(usize) }
 
 struct App {
     dir: PathBuf, data: Value, themes: Vec<(String, Theme)>, theme: usize,
     tab: usize, sel: usize, subject: String, search: String, status: String,
     hits: Vec<(u16, u16, u16, Hit)>, modal: Option<Modal>, lua: Lua,
-    chat: Vec<Value>, rx: Option<mpsc::Receiver<Result<String, String>>>, scroll: usize, quit: bool,
+    chat: Vec<(bool, String)>, rx: Option<mpsc::Receiver<Result<String, String>>>, scroll: usize, quit: bool,
     plugins: Vec<(String, bool, Vec<String>)>, note_id: String,
-    cfg: Vec<(String, String)>, queue: Vec<(u64, String, bool)>, left: Duration, last: Instant, paused: bool, fired: String,
+    cfg: Vec<(String, String)>, tabs: Vec<usize>,
+    queue: Vec<(u64, String, bool)>, left: Duration, last: SystemTime, paused: bool, minute: String,
+    last_id: i64,
+    // Caches. Everything below is derived state, rebuilt lazily and dropped by invalidate()/touch().
+    lua_dirty: bool,
+    rows_cache: Option<(usize, String, String, Rc<[(usize, usize)]>)>,
+    preview_cache: Option<((usize, usize), Rc<[String]>)>,
+    home: Option<Vec<String>>,
+    links: Option<HashMap<String, Vec<String>>>,
 }
 
+const PAD: &str = "                                                                ";
+/// Writes `text` clipped/padded to `w` cells without allocating (the old version built two Strings per call).
 fn put(o: &mut impl Write, x: u16, y: u16, w: u16, text: &str, fg: Color, bg: Color) -> io::Result<()> {
-    let t: String = text.chars().filter(|c| !c.is_control()).take(w as usize).collect();
-    queue!(o, cursor::MoveTo(x, y), SetForegroundColor(fg), SetBackgroundColor(bg), Print(format!("{:<1$}", t, w as usize)))
+    queue!(o, cursor::MoveTo(x, y), SetForegroundColor(fg), SetBackgroundColor(bg))?;
+    let w = w as usize;
+    let mut n = 0;
+    for seg in text.split(|c: char| c.is_control()) {
+        if n >= w { break; }
+        let end = seg.char_indices().nth(w - n).map_or(seg.len(), |(i, _)| i);
+        o.write_all(seg[..end].as_bytes())?;
+        n += seg[..end].chars().count();
+    }
+    while n < w { let k = (w - n).min(PAD.len()); o.write_all(PAD[..k].as_bytes())?; n += k; }
+    Ok(())
 }
 fn wrap(t: &str, w: usize) -> Vec<String> {
     let mut out = vec![];
@@ -93,8 +164,28 @@ fn wrap(t: &str, w: usize) -> Vec<String> {
     out
 }
 fn term(on: bool) -> io::Result<()> {
-    if on { terminal::enable_raw_mode()?; execute!(io::stdout(), EnterAlternateScreen, EnableMouseCapture, cursor::Hide) }
-    else { execute!(io::stdout(), DisableMouseCapture, LeaveAlternateScreen, cursor::Show)?; terminal::disable_raw_mode() }
+    let mut o = io::stdout();
+    if on {
+        terminal::enable_raw_mode()?;
+        execute!(o, EnterAlternateScreen, cursor::Hide)?;
+        mouse(&mut o, true)?;
+        o.flush()
+    } else {
+        mouse(&mut o, false)?;
+        execute!(o, LeaveAlternateScreen, cursor::Show)?;
+        terminal::disable_raw_mode()
+    }
+}
+// Only ask for clicks + wheel (1000) in SGR form (1006). crossterm's EnableMouseCapture also turns on
+// any-motion tracking (1003), which floods the app with an event for every pointer move (iPad trackpads!).
+#[cfg(unix)]
+fn mouse(o: &mut impl Write, on: bool) -> io::Result<()> {
+    let s: &[u8] = if on { b"\x1b[?1000h\x1b[?1006h" } else { b"\x1b[?1006l\x1b[?1000l" };
+    o.write_all(s)
+}
+#[cfg(not(unix))]
+fn mouse(o: &mut impl Write, on: bool) -> io::Result<()> {
+    if on { execute!(o, event::EnableMouseCapture) } else { execute!(o, event::DisableMouseCapture) }
 }
 
 impl App {
@@ -102,42 +193,24 @@ impl App {
         let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE"))?;
         let dir = PathBuf::from(home).join(".studytui");
         for d in ["notes", "themes", "plugins", "files", "backups"] { fs::create_dir_all(dir.join(d))?; }
-        let mut data: Value = match fs::read_to_string(dir.join("data.json")) {
-            Ok(t) => serde_json::from_str(&t)?, // refuse to overwrite a damaged file
-            Err(e) if e.kind() == io::ErrorKind::NotFound => json!({}),
-            Err(e) => return Err(e.into()),
-        };
-        for k in KEYS.iter().filter(|k| !k.is_empty()) { if !data[*k].is_array() { data[*k] = json!([]); } }
-        let mut themes = vec![
-            ("mocha".to_string(), theme(&json!({}))),
-            ("nord".to_string(), theme(&json!({"bg":"2e3440","fg":"eceff4","accent":"88c0d0","bar":"3b4252","sel":"4c566a","warn":"bf616a"}))),
-            ("light".to_string(), theme(&json!({"bg":"fafafa","fg":"303030","accent":"005faf","bar":"e4e4e4","sel":"c6dafc","warn":"c4262e"}))),
-            ("dracula".to_string(), theme(&json!({"bg":"282a36","fg":"f8f8f2","accent":"bd93f9","bar":"21222c","sel":"44475a","warn":"ff5555"}))),
-            ("gruvbox".to_string(), theme(&json!({"bg":"282828","fg":"ebdbb2","accent":"fabd2f","bar":"3c3836","sel":"504945","warn":"fb4934"}))),
-            ("tokyo-night".to_string(), theme(&json!({"bg":"1a1b26","fg":"c0caf5","accent":"7aa2f7","bar":"24283b","sel":"33467c","warn":"f7768e"}))),
-            ("rose-pine".to_string(), theme(&json!({"bg":"191724","fg":"e0def4","accent":"c4a7e7","bar":"26233a","sel":"403d52","warn":"eb6f92"}))),
-            ("everforest".to_string(), theme(&json!({"bg":"2d353b","fg":"d3c6aa","accent":"a7c080","bar":"343f44","sel":"475258","warn":"e67e80"}))),
-            ("solarized-dark".to_string(), theme(&json!({"bg":"002b36","fg":"93a1a1","accent":"268bd2","bar":"073642","sel":"184956","warn":"dc322f"}))),
-            ("solarized-light".to_string(), theme(&json!({"bg":"fdf6e3","fg":"475b62","accent":"1f6fa8","bar":"eee8d5","sel":"ddd6c1","warn":"b8282a"}))),
-            ("latte".to_string(), theme(&json!({"bg":"eff1f5","fg":"4c4f69","accent":"1e66f5","bar":"dce0e8","sel":"bcc0cc","warn":"d20f39"}))),
-            ("monokai".to_string(), theme(&json!({"bg":"272822","fg":"f8f8f2","accent":"a6e22e","bar":"3e3d32","sel":"57584f","warn":"f92672"}))),
-            ("moonlight".to_string(), theme(&json!({"bg":"17172a","fg":"e6e3f5","accent":"b4a7f5","bar":"24243c","sel":"3b3a5e","warn":"f5a0c0"}))),
-            ("classic-blue".to_string(), theme(&json!({"bg":"000080","fg":"ffffff","accent":"ffff55","bar":"0000a8","sel":"008080","warn":"ff7777"}))),
-            ("matrix".to_string(), theme(&json!({"bg":"000000","fg":"33ff66","accent":"aaffaa","bar":"002200","sel":"004d1a","warn":"ffcc00"}))),
-            ("high-contrast".to_string(), theme(&json!({"bg":"000000","fg":"ffffff","accent":"ffff00","bar":"222222","sel":"0044aa","warn":"ff4040"}))),
-        ];
-        for line in MORE_THEMES.lines() {
-            let v: Vec<&str> = line.split_whitespace().collect();
-            themes.push((v[0].into(), theme(&json!({"bg": v[1], "fg": v[2], "accent": v[3], "bar": v[4], "sel": v[5], "warn": v[6]}))));
-        }
-        for f in fs::read_dir(dir.join("themes"))?.flatten() {
-            if let Ok(v) = serde_json::from_str::<Value>(&fs::read_to_string(f.path()).unwrap_or_default()) {
-                themes.push((f.path().file_stem().unwrap_or_default().to_string_lossy().into(), theme(&v)));
+        let data = load_data(&dir.join("data.json"))?;
+        let mut themes: Vec<(String, Theme)> = THEMES.lines().filter_map(|l| match l.split_whitespace().collect::<Vec<_>>().as_slice() {
+            [n, a, b, c, d, e, f] => Some((n.to_string(), theme([a, b, c, d, e, f]))),
+            _ => None,
+        }).collect();
+        let mut custom: Vec<PathBuf> = fs::read_dir(dir.join("themes"))?.flatten().map(|f| f.path()).filter(|p| p.extension().map_or(false, |e| e == "json")).collect();
+        custom.sort();
+        for p in custom {
+            if let Ok(v) = serde_json::from_slice::<Value>(&fs::read(&p).unwrap_or_default()) {
+                themes.push((p.file_stem().unwrap_or_default().to_string_lossy().into(), theme(THEME_KEYS.map(|k| v[k].as_str().unwrap_or("")))));
             }
         }
         let theme = themes.iter().position(|t| Some(t.0.as_str()) == data["theme"].as_str()).unwrap_or(0);
         let status = "Click or press a to add. : palette, q quit".to_string();
-        let mut app = App { dir, data, themes, theme, tab: 0, sel: 0, subject: String::new(), search: String::new(), status, hits: vec![], modal: None, lua: Lua::new(), chat: vec![], rx: None, scroll: 0, quit: false, plugins: vec![], note_id: String::new(), cfg: vec![], queue: vec![], left: Duration::ZERO, last: Instant::now(), paused: false, fired: String::new() };
+        let mut app = App { dir, data, themes, theme, tab: 0, sel: 0, subject: String::new(), search: String::new(), status, hits: vec![], modal: None, lua: Lua::new(),
+            chat: vec![], rx: None, scroll: 0, quit: false, plugins: vec![], note_id: String::new(), cfg: vec![], tabs: vec![],
+            queue: vec![], left: Duration::ZERO, last: SystemTime::now(), paused: false, minute: String::new(), last_id: 0,
+            lua_dirty: true, rows_cache: None, preview_cache: None, home: None, links: None };
         app.load_config()?;
         app.load_plugins()?;
         Ok(app)
@@ -146,14 +219,12 @@ impl App {
     fn load_config(&mut self) -> Result<(), Box<dyn Error>> {
         let p = self.dir.join("config.txt");
         if !p.exists() { fs::write(&p, CONFIG)?; }
-        self.cfg = fs::read_to_string(p)?.lines().filter(|l| !l.starts_with('#')).filter_map(|l| l.split_once('=')).map(|(k, v)| (k.trim().into(), v.trim().into())).collect();
+        self.cfg = fs::read_to_string(p)?.lines().map(str::trim).filter(|l| !l.starts_with('#')).filter_map(|l| l.split_once('=')).map(|(k, v)| (k.trim().into(), v.trim().into())).collect();
+        self.tabs = self.conf("tabs").split(',').filter_map(|n| TABS.iter().position(|t| t.eq_ignore_ascii_case(n.trim()))).collect();
+        if self.tabs.is_empty() { self.tabs = (0..TABS.len()).collect(); }
         Ok(())
     }
-    fn conf(&self, k: &str) -> String { self.cfg.iter().find(|c| c.0 == k).map(|c| c.1.clone()).unwrap_or_default() }
-    fn bar(&self) -> Vec<usize> {
-        let v: Vec<usize> = self.conf("tabs").split(',').filter_map(|n| TABS.iter().position(|t| t.eq_ignore_ascii_case(n.trim()))).collect();
-        if v.is_empty() { (0..TABS.len()).collect() } else { v }
-    }
+    fn conf(&self, k: &str) -> &str { self.cfg.iter().find(|c| c.0 == k).map_or("", |c| c.1.as_str()) }
     fn blocks(&self) -> Vec<String> { self.data["timers"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect() }
     // a block is: [Mon] [HH:MM] minutes label
     fn parse(b: &str) -> Option<(String, String, u64, String)> {
@@ -166,7 +237,7 @@ impl App {
     fn start(&mut self, q: Vec<(u64, String, bool)>) {
         self.queue = q;
         self.left = Duration::from_secs(self.queue.first().map_or(0, |b| b.0));
-        self.last = Instant::now();
+        self.last = SystemTime::now();
         self.paused = false;
     }
     fn next_block(&mut self, done: bool) {
@@ -175,29 +246,55 @@ impl App {
         let spent = if done { secs } else { secs.saturating_sub(self.left.as_secs()) } / 60;
         if work && spent > 0 {
             if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(self.dir.join("focus.txt")) { let _ = writeln!(f, "{} {spent}", Local::now().format("%Y-%m-%d")); }
+            self.home = None; // focus plugins read focus.txt
         }
         self.status = format!("Finished: {label}");
         let q = std::mem::take(&mut self.queue);
         self.start(q);
     }
+    /// Advances clocks. Returns true when something visible changed.
     fn tick(&mut self) -> bool {
         let now = Local::now();
         let stamp = now.format("%Y-%m-%d %H:%M").to_string();
-        if self.queue.is_empty() && stamp != self.fired {
-            let (day, at) = (now.format("%a").to_string().to_lowercase(), now.format("%H:%M").to_string());
-            if let Some(b) = self.blocks().iter().filter_map(|b| Self::parse(b)).find(|b| b.1 == at && (b.0.is_empty() || b.0 == day)) {
-                self.fired = stamp;
-                self.status = format!("Time for: {}\x07", b.3);
-                print!("\x07");
-                self.start(vec![(b.2 * 60, b.3, true)]);
+        let mut changed = false;
+        if stamp != self.minute {
+            // New minute: clock text changed, "in Nd"/Home filtering may have changed at midnight.
+            self.minute = stamp;
+            self.rows_cache = None;
+            self.home = None;
+            changed = true;
+            if self.queue.is_empty() {
+                let (day, at) = (now.format("%a").to_string().to_lowercase(), now.format("%H:%M").to_string());
+                if let Some(b) = self.blocks().iter().filter_map(|b| Self::parse(b)).find(|b| b.1 == at && (b.0.is_empty() || b.0 == day)) {
+                    self.status = format!("Time for: {}", b.3);
+                    print!("\x07");
+                    self.start(vec![(b.2 * 60, b.3, true)]);
+                }
             }
         }
         if !self.paused && !self.queue.is_empty() {
-            self.left = self.left.saturating_sub(self.last.elapsed());
-            if self.left.is_zero() { print!("\x07"); self.next_block(true); }
+            // Wall-clock time, not Instant: Instant stops while an iPad/laptop sleeps, so a 25 min
+            // pomodoro would silently stretch to hours if the device locked mid-session.
+            let mut el = SystemTime::now().duration_since(self.last).unwrap_or_default();
+            let before = self.left.as_secs();
+            let mut rang = false;
+            while !self.queue.is_empty() && el >= self.left { el -= self.left; self.next_block(true); rang = true; }
+            self.left = self.left.saturating_sub(el);
+            if rang { print!("\x07"); }
+            changed |= rang || self.left.as_secs() != before;
         }
-        self.last = Instant::now();
-        !self.queue.is_empty()
+        self.last = SystemTime::now();
+        changed
+    }
+    /// How long the main loop may sleep. Idle = wake once per minute (for the clock) instead of 5x per second.
+    fn timeout(&self) -> Duration {
+        if self.rx.is_some() { return Duration::from_millis(250); }
+        if !self.paused && !self.queue.is_empty() {
+            return Duration::from_nanos(self.left.subsec_nanos() as u64) + Duration::from_millis(5);
+        }
+        let now = Local::now();
+        let into = now.second() as u64 * 1000 + (now.timestamp_subsec_millis() as u64).min(999);
+        Duration::from_millis(60_000u64.saturating_sub(into) + 5)
     }
     fn clock(&self) -> String {
         let mut s = String::new();
@@ -209,12 +306,14 @@ impl App {
         s
     }
     fn load_plugins(&mut self) -> Result<(), Box<dyn Error>> {
-        self.lua = Lua::new();
+        self.lua = Lua::new(); // old VM (and everything plugins allocated) is freed here
+        let _ = self.lua.set_memory_limit(LUA_MEM_LIMIT);
         self.lua.load(PRELUDE).exec()?;
         let study: Table = self.lua.globals().get("study")?;
         study.set("os", std::env::consts::OS)?;
-        study.set("data", self.lua.to_value(&self.data)?)?;
         study.set("dir", self.dir.to_string_lossy().to_string())?;
+        self.lua_dirty = true;
+        self.sync_lua();
         self.plugins.clear();
         let root = self.dir.join("plugins");
         let mut files: Vec<PathBuf> = vec![];
@@ -226,28 +325,66 @@ impl App {
             found.sort();
             files.extend(found);
         }
+        let names: Table = study.get("_names")?;
         for f in files {
             let name: String = f.strip_prefix(&root)?.with_extension("").to_string_lossy().into();
             let on = !self.data["disabled"].as_array().map_or(false, |d| d.iter().any(|v| v.as_str() == Some(name.as_str())));
-            let names: Table = study.get("_names")?;
             let before = names.raw_len();
-            if on { if let Err(e) = self.lua.load(fs::read_to_string(&f)?).exec() { self.status = format!("{name}: {e}"); } }
+            if on {
+                // fs::read (bytes) instead of read_to_string: one non-UTF-8 plugin used to abort startup entirely.
+                let r = fs::read(&f).map_err(|e| e.to_string())
+                    .and_then(|src| self.lua.load(src.as_slice()).set_name(format!("={name}")).exec().map_err(|e| e.to_string()));
+                if let Err(e) = r { self.status = format!("{name}: {e}"); }
+            }
             let cmds = (before + 1..=names.raw_len()).filter_map(|i| names.get::<String>(i).ok()).collect();
             self.plugins.push((name, on, cmds));
         }
+        let _ = self.lua.gc_collect();
+        self.home = None;
         Ok(())
     }
-    fn prows(&self) -> Vec<(usize, Option<String>)> {
+    /// Pushes `data` into Lua only when it changed and Lua is about to run (it used to be re-converted on every save).
+    fn sync_lua(&mut self) {
+        if !self.lua_dirty { return; }
+        if let Ok(t) = self.lua.globals().get::<Table>("study") {
+            // Drop the old copy and collect first, so peak memory is one copy of the data, not two.
+            let _ = t.set("data", mlua::Value::Nil);
+            let _ = self.lua.gc_collect();
+            if let Ok(v) = self.lua.to_value(&self.data) {
+                if t.set("data", v).is_ok() { self.lua_dirty = false; }
+            }
+        }
+    }
+    fn clear_cb(&self) {
+        // Releases the pending study.ask callback (and everything its closure captured).
+        if let Ok(t) = self.lua.globals().get::<Table>("study") { let _ = t.set("_cb", mlua::Value::Nil); }
+    }
+    fn home_lines(&mut self) -> Vec<String> {
+        self.sync_lua();
+        let mut out = vec![];
+        if let Ok(study) = self.lua.globals().get::<Table>("study") {
+            if let Ok(fs) = study.get::<Table>("_home") {
+                for f in fs.sequence_values::<Function>().flatten() {
+                    let line = f.call::<String>(()).unwrap_or_else(|e| e.to_string());
+                    if !line.is_empty() { out.push(line); }
+                }
+            }
+            // Home widgets must not queue UI messages; discard anything they pushed so _out can't grow forever.
+            if let Ok(t) = self.lua.create_table() { let _ = study.set("_out", t); }
+        }
+        out
+    }
+    fn prows(&self) -> Vec<(usize, Option<usize>)> {
         let mut r = vec![];
         for (i, p) in self.plugins.iter().enumerate() {
             r.push((i, None));
-            r.extend(p.2.iter().map(|c| (i, Some(c.clone()))));
+            r.extend((0..p.2.len()).map(|c| (i, Some(c))));
         }
         r
     }
     fn activate(&mut self) -> Result<(), Box<dyn Error>> {
-        match self.prows().get(self.sel).cloned() {
-            Some((_, Some(cmd))) => self.run_cmd(&cmd)?,
+        match self.prows().get(self.sel).copied() {
+            Some((i, Some(c))) => { let cmd = self.plugins[i].2[c].clone(); self.run_cmd(&cmd)?; }
             Some((i, None)) => {
                 let name = self.plugins[i].0.clone();
                 let mut d = self.data["disabled"].as_array().cloned().unwrap_or_default();
@@ -262,86 +399,129 @@ impl App {
         Ok(())
     }
     fn run_cmd(&mut self, name: &str) -> Result<(), Box<dyn Error>> {
+        self.sync_lua();
         let study: Table = self.lua.globals().get("study")?;
-        let cur = self.data["notes"].as_array().into_iter().flatten().find(|v| s(v, "id") == self.note_id)
-            .map(|v| json!({"id": s(v, "id"), "title": s(v, "title"), "path": self.note_path(v).to_string_lossy()}));
+        let cur = self.data["notes"].as_array().into_iter().flatten().find(|v| st(v, "id") == self.note_id)
+            .map(|v| json!({"id": st(v, "id"), "title": st(v, "title"), "path": self.note_path(v).to_string_lossy()}));
         match cur { Some(v) => study.set("current", self.lua.to_value(&v)?)?, None => study.set("current", mlua::Value::Nil)? }
         if let Ok(f) = study.get::<Table>("_cmds")?.get::<Function>(name) {
             if let Err(e) = f.call::<()>(()) { self.status = e.to_string(); }
             self.drain()?;
         }
+        self.invalidate(); // plugins may have written notes or files
         Ok(())
     }
 
+    /// Drop derived view state (rows, preview, home widgets, backlinks).
+    fn invalidate(&mut self) { self.rows_cache = None; self.preview_cache = None; self.home = None; self.links = None; }
+    /// Data changed: views and the Lua copy are stale.
+    fn touch(&mut self) { self.lua_dirty = true; self.invalidate(); }
     fn save(&mut self) {
         let tmp = self.dir.join("data.tmp");
-        let r = fs::write(&tmp, format!("{:#}", self.data)).and_then(|_| fs::rename(&tmp, self.dir.join("data.json")));
+        // Stream straight to disk (no whole-file String), fsync, then atomically rename.
+        // Without the fsync a crash/power loss right after saving can leave an empty data.json.
+        let r = (|| -> io::Result<()> {
+            let mut f = BufWriter::new(fs::File::create(&tmp)?);
+            serde_json::to_writer_pretty(&mut f, &self.data)?;
+            let f = f.into_inner().map_err(|e| e.into_error())?;
+            f.sync_all()?;
+            fs::rename(&tmp, self.dir.join("data.json"))
+        })();
         if let Err(e) = r { self.status = format!("Save failed: {e}"); }
-        if let (Ok(t), Ok(v)) = (self.lua.globals().get::<Table>("study"), self.lua.to_value(&self.data)) { let _ = t.set("data", v); }
+        self.touch();
     }
     fn item(&self, k: usize, i: usize) -> &Value { &self.data[KEYS[k]][i] }
-    fn note_path(&self, v: &Value) -> PathBuf { self.dir.join("notes").join(format!("{}.md", s(v, "id"))) }
+    fn note_path(&self, v: &Value) -> PathBuf { self.dir.join("notes").join(format!("{}.md", st(v, "id"))) }
 
-    fn rows(&self) -> Vec<(usize, usize)> {
+    fn matches(&self, k: usize, v: &Value, q: &str) -> bool {
+        // Search field values only (the old code searched the JSON text, so "title" matched everything).
+        if v.as_object().map_or(false, |o| o.iter().any(|(key, x)| !matches!(key.as_str(), "id" | "done" | "pin") && x.as_str().map_or(false, |s| s.to_lowercase().contains(q)))) { return true; }
+        // Stream the note line by line instead of loading the whole file.
+        k == 6 && fs::File::open(self.note_path(v)).map_or(false, |f| BufReader::new(f).lines().map_while(Result::ok).any(|l| l.to_lowercase().contains(q)))
+    }
+    /// Cached: the list used to be rebuilt (and every note re-read when searching) on every key press and redraw.
+    fn rows(&mut self) -> Rc<[(usize, usize)]> {
+        if let Some((t, s, q, r)) = &self.rows_cache {
+            if *t == self.tab && *s == self.subject && *q == self.search { return r.clone(); }
+        }
+        let r: Rc<[(usize, usize)]> = self.compute_rows().into();
+        self.rows_cache = Some((self.tab, self.subject.clone(), self.search.clone(), r.clone()));
+        r
+    }
+    fn compute_rows(&self) -> Vec<(usize, usize)> {
         if self.tab >= 7 { return vec![]; }
+        let today = Local::now().date_naive();
         let kinds = if self.tab == 0 { 2..7 } else { self.tab..self.tab + 1 };
         let q = self.search.to_lowercase();
         let mut r = vec![];
         for k in kinds {
             for (i, v) in self.data[KEYS[k]].as_array().into_iter().flatten().enumerate() {
-                if k != 1 && !self.subject.is_empty() && s(v, "subject") != self.subject { continue; }
-                if self.tab == 0 && self.subject.is_empty() && (s(v, "done") == "1" || left(v).map_or(true, |d| d > 14)) { continue; }
-                if !q.is_empty() {
-                    let body = if k == 6 { fs::read_to_string(self.note_path(v)).unwrap_or_default() } else { String::new() };
-                    if !format!("{v}{body}").to_lowercase().contains(&q) { continue; }
-                }
-                r.push((k, i));
+                if k != 1 && !self.subject.is_empty() && st(v, "subject") != self.subject { continue; }
+                let (done, d) = (st(v, "done") == "1", left(v, today));
+                if self.tab == 0 && self.subject.is_empty() && (done || d.map_or(true, |d| d > 14)) { continue; }
+                if !q.is_empty() && !self.matches(k, v, &q) { continue; }
+                r.push(((done, st(v, "pin") != "1", d.unwrap_or(i64::MAX)), k, i));
             }
         }
-        r.sort_by_key(|&(k, i)| { let v = self.item(k, i); (s(v, "done") == "1", s(v, "pin") != "1", left(v).unwrap_or(i64::MAX)) });
-        r
+        r.sort_by_key(|e| e.0); // key computed once per item, not once per comparison
+        r.into_iter().map(|(_, k, i)| (k, i)).collect()
     }
-
-    fn label(&self, k: usize, i: usize) -> String {
-        let v = self.item(k, i);
-        let mark = if s(v, "done") == "1" { "[x]" } else if s(v, "pin") == "1" { " * " } else { "[ ]" };
-        let due = match left(v) { Some(d) if d < 0 => format!("OVERDUE {}d", -d), Some(0) => "TODAY".into(), Some(d) => format!("in {d}d"), None => String::new() };
-        let mut t = format!("{mark} {:<8} {}  {}  {due}", TABS[k].trim_end_matches('s'), s(v, "title"), s(v, "subject"));
-        if k == 4 || k == 5 {
-            let p = s(v, "progress").parse::<usize>().unwrap_or(0).min(100);
-            t += &format!("  [{:<10}] {p}%", "#".repeat(p / 10));
+    /// Backlink index built in one streaming pass over the notes, instead of re-reading every note on every redraw.
+    fn links(&mut self) -> &HashMap<String, Vec<String>> {
+        if self.links.is_none() {
+            let mut m: HashMap<String, Vec<String>> = HashMap::new();
+            for n in self.data["notes"].as_array().into_iter().flatten() {
+                let Ok(f) = fs::File::open(self.note_path(n)) else { continue };
+                let src = st(n, "title");
+                for line in BufReader::new(f).lines().map_while(Result::ok) {
+                    let mut rest = line.as_str();
+                    while let Some(a) = rest.find("[[") {
+                        rest = &rest[a + 2..];
+                        let Some(b) = rest.find("]]") else { break };
+                        let t = rest[..b].rsplit("[[").next().unwrap_or("");
+                        if !t.is_empty() {
+                            let e = m.entry(t.to_string()).or_default();
+                            if e.last().map(String::as_str) != Some(src) { e.push(src.to_string()); }
+                        }
+                        rest = &rest[b + 2..];
+                    }
+                }
+            }
+            self.links = Some(m);
         }
-        t
+        self.links.get_or_insert_with(HashMap::new)
     }
-
-    fn preview(&self, k: usize, i: usize) -> Vec<String> {
+    fn preview(&mut self, k: usize, i: usize) -> Rc<[String]> {
+        if let Some((key, p)) = &self.preview_cache { if *key == (k, i) { return p.clone(); } }
         let v = self.item(k, i);
-        let mut out = vec![FIELDS[k].iter().map(|f| format!("{f}: {}", s(v, f))).collect::<Vec<_>>().join(" | ")];
+        let mut out = vec![FIELDS[k].iter().map(|f| format!("{f}: {}", st(v, f))).collect::<Vec<_>>().join(" | ")];
         if k == 6 {
-            let link = format!("[[{}]]", s(v, "title"));
-            let back: Vec<String> = self.data["notes"].as_array().into_iter().flatten()
-                .filter(|n| fs::read_to_string(self.note_path(n)).unwrap_or_default().contains(&link)).map(|n| s(n, "title")).collect();
-            if !back.is_empty() { out.push(format!("Linked from: {}", back.join(", "))); }
-            out.extend(fs::read_to_string(self.note_path(v)).unwrap_or_default().lines().map(String::from));
+            let (title, path) = (st(v, "title").to_string(), self.note_path(v));
+            if let Some(back) = self.links().get(&title).filter(|b| !b.is_empty()) { out.push(format!("Linked from: {}", back.join(", "))); }
+            // Only the lines we can show, not the whole note.
+            if let Ok(f) = fs::File::open(path) { out.extend(BufReader::new(f).lines().map_while(Result::ok).take(5)); }
         }
-        out
+        let p: Rc<[String]> = out.into();
+        self.preview_cache = Some(((k, i), p.clone()));
+        p
     }
 
     fn draw(&mut self, o: &mut impl Write) -> Result<(), Box<dyn Error>> {
         let (w, h) = terminal::size()?;
-        if w < 60 || h < 16 { queue!(o, terminal::Clear(terminal::ClearType::All), cursor::MoveTo(0, 0), Print("Enlarge terminal"))?; o.flush()?; return Ok(()); }
+        if w < 60 || h < 16 { self.hits.clear(); queue!(o, terminal::Clear(terminal::ClearType::All), cursor::MoveTo(0, 0), Print("Enlarge terminal"))?; o.flush()?; return Ok(()); }
         let t = self.themes[self.theme].1;
-        let mut hits = vec![];
+        let today = Local::now().date_naive();
+        let mut hits = std::mem::take(&mut self.hits); // reuse the allocation across frames
+        hits.clear();
         queue!(o, terminal::BeginSynchronizedUpdate)?;
         for y in 0..h { put(o, 0, y, w, "", t.fg, t.bg)?; }
         put(o, 0, 0, w, "", t.fg, t.bar)?;
         let mut x = 1;
         let title = self.conf("title");
-        if !title.is_empty() { let n = (title.chars().count() as u16 + 1).min(w / 4); put(o, x, 0, n, &title, t.accent, t.bar)?; x += n; }
-        for i in self.bar() {
-            let l = format!(" {} ", TABS[i]);
-            let n = (l.len() as u16).min(w.saturating_sub(x));
-            put(o, x, 0, n, &l, if i == self.tab { t.accent } else { t.fg }, if i == self.tab { t.bg } else { t.bar })?;
+        if !title.is_empty() { let n = (title.chars().count() as u16 + 1).min(w / 4); put(o, x, 0, n, title, t.accent, t.bar)?; x += n; }
+        for &i in &self.tabs {
+            let n = (TABS[i].len() as u16 + 2).min(w.saturating_sub(x));
+            put(o, x, 0, n, &format!(" {} ", TABS[i]), if i == self.tab { t.accent } else { t.fg }, if i == self.tab { t.bg } else { t.bar })?;
             hits.push((x, 0, n, Hit::Tab(i)));
             x += n;
         }
@@ -349,13 +529,13 @@ impl App {
         let n = (c.chars().count() as u16).min(w.saturating_sub(x));
         put(o, w - n, 0, n, &c, t.warn, t.bar)?;
         put(o, 1, 1, 20, "SUBJECTS", t.accent, t.bg)?;
-        let mut names = vec![String::new()];
-        names.extend(self.data["subjects"].as_array().into_iter().flatten().map(|v| s(v, "title")));
-        for (i, n) in names.iter().take(h as usize - 5).enumerate() {
+        let subs = self.data["subjects"].as_array().map_or(&[][..], Vec::as_slice);
+        for i in 0..(subs.len() + 1).min(h as usize - 5) {
             let y = i as u16 + 2;
-            let l = if n.is_empty() { " All".to_string() } else { format!(" {n}") };
-            put(o, 0, y, 20, &l, t.fg, if *n == self.subject { t.sel } else { t.bg })?;
-            hits.push((0, y, 20, Hit::Subject(n.clone())));
+            let n = if i == 0 { "" } else { st(&subs[i - 1], "title") };
+            let l = if i == 0 { " All".to_string() } else { format!(" {n}") };
+            put(o, 0, y, 20, &l, t.fg, if self.subject == n { t.sel } else { t.bg })?;
+            hits.push((0, y, 20, Hit::Subject(i)));
         }
         for y in 1..h - 2 { put(o, 20, y, 1, "│", t.bar, t.bg)?; }
         let (mx, mw) = (22, w - 23);
@@ -363,23 +543,27 @@ impl App {
         put(o, mx, 1, mw, &head, t.accent, t.bg)?;
         let mut top = 2;
         if self.tab == 0 {
-            if let Ok(fs) = self.lua.globals().get::<Table>("study").and_then(|s| s.get::<Table>("_home")) {
-                for f in fs.sequence_values::<Function>().flatten() {
-                    let line = f.call::<String>(()).unwrap_or_else(|e| e.to_string());
-                    if line.is_empty() || top >= h.saturating_sub(12) { continue; }
-                    put(o, mx, top, mw, &line, t.warn, t.bg)?;
-                    top += 1;
-                }
+            if self.home.is_none() { self.home = Some(self.home_lines()); }
+            for line in self.home.as_deref().unwrap_or_default() {
+                if top >= h.saturating_sub(12) { break; }
+                put(o, mx, top, mw, line, t.warn, t.bg)?;
+                top += 1;
             }
         }
         if self.tab == 7 {
-            let mut lines = vec![];
-            for m in &self.chat { lines.extend(wrap(&format!("{}: {}\n ", s(m, "role"), s(m, "content")), mw as usize)); }
-            if self.chat.is_empty() { lines.push("Press a or click [Add/Ask] to ask Grok. Needs XAI_API_KEY.".into()); }
+            // Wrap only as much history as fits on screen (newest first), not the whole conversation every frame.
             let room = (h - 2 - top) as usize;
+            let mut lines: Vec<String> = vec![];
+            for (user, text) in self.chat.iter().rev() {
+                let mut part = wrap(&format!("{}: {text}\n ", if *user { "user" } else { "assistant" }), mw as usize);
+                part.reverse();
+                lines.append(&mut part);
+                if lines.len() >= room + self.scroll { break; }
+            }
+            if self.chat.is_empty() { lines.push("Press a or click [Add/Ask] to ask Grok. Needs XAI_API_KEY.".into()); }
             self.scroll = self.scroll.min(lines.len().saturating_sub(room));
-            let start = lines.len().saturating_sub(room + self.scroll);
-            for (i, l) in lines.iter().skip(start).take(room).enumerate() { put(o, mx, top + i as u16, mw, l, t.fg, t.bg)?; }
+            let vis: Vec<&String> = lines.iter().skip(self.scroll).take(room).collect();
+            for (i, l) in vis.iter().rev().enumerate() { put(o, mx, top + i as u16, mw, l, t.fg, t.bg)?; }
         } else if self.tab == 9 {
             let b = self.blocks();
             self.sel = self.sel.min(b.len().saturating_sub(1));
@@ -395,13 +579,14 @@ impl App {
         } else if self.tab == 8 {
             let rows = self.prows();
             self.sel = self.sel.min(rows.len().saturating_sub(1));
-            let target = self.data["notes"].as_array().into_iter().flatten().find(|v| s(v, "id") == self.note_id).map_or("none (select one in Notes)".to_string(), |v| s(v, "title"));
+            let target = self.data["notes"].as_array().into_iter().flatten().find(|v| st(v, "id") == self.note_id).map_or("none (select one in Notes)", |v| st(v, "title"));
             put(o, mx, top, mw, &format!("Target note: {target}"), t.accent, t.bg)?;
             let room = (h - top - 3) as usize;
             let first = self.sel.saturating_sub(room.saturating_sub(1));
-            for (n, (i, cmd)) in rows.iter().enumerate().skip(first).take(room) {
+            for (n, &(i, cmd)) in rows.iter().enumerate().skip(first).take(room) {
                 let y = top + 1 + (n - first) as u16;
-                let l = match cmd { Some(c) => format!("      > {c}"), None => format!("[{}] {}", if self.plugins[*i].1 { "ON " } else { "OFF" }, self.plugins[*i].0) };
+                let p = &self.plugins[i];
+                let l = match cmd { Some(c) => format!("      > {}", p.2[c]), None => format!("[{}] {}", if p.1 { "ON " } else { "OFF" }, p.0) };
                 put(o, mx, y, mw, &l, if cmd.is_some() { t.fg } else { t.accent }, if n == self.sel { t.sel } else { t.bg })?;
                 hits.push((mx, y, mw, Hit::Row(n)));
             }
@@ -413,12 +598,16 @@ impl App {
             if rows.is_empty() { put(o, mx, top, mw, "Nothing here yet.", t.fg, t.bg)?; }
             for (n, &(k, i)) in rows.iter().enumerate().skip(first).take(room) {
                 let y = top + (n - first) as u16;
-                let warn = s(self.item(k, i), "done") != "1" && left(self.item(k, i)).map_or(false, |d| d <= 2);
-                put(o, mx, y, mw, &self.label(k, i), if warn { t.warn } else { t.fg }, if n == self.sel { t.sel } else { t.bg })?;
+                let v = self.item(k, i);
+                let warn = st(v, "done") != "1" && left(v, today).map_or(false, |d| d <= 2);
+                put(o, mx, y, mw, &label(v, k, today), if warn { t.warn } else { t.fg }, if n == self.sel { t.sel } else { t.bg })?;
                 hits.push((mx, y, mw, Hit::Row(n)));
             }
             if let Some(&(k, i)) = rows.get(self.sel) {
-                if k == 6 { self.note_id = s(self.item(k, i), "id"); }
+                if k == 6 {
+                    let id = st(&self.data[KEYS[k]][i], "id");
+                    if self.note_id != id { self.note_id = id.to_string(); }
+                }
                 put(o, mx, h - 8, mw, &"─".repeat(mw as usize), t.bar, t.bg)?;
                 for (n, l) in self.preview(k, i).iter().take(5).enumerate() { put(o, mx, h - 7 + n as u16, mw, l, t.fg, t.bg)?; }
             }
@@ -427,10 +616,9 @@ impl App {
         let timer = [("Add", 'a'), ("Start", '\n'), ("Pomodoro", 'o'), ("Pause", 'p'), ("Skip", 's'), ("Stop", 'x'), ("Del", 'd'), ("Cmds", ':'), ("Quit", 'q')];
         let normal = [("Add/Ask", 'a'), ("Edit", 'e'), ("Del", 'd'), ("Done", ' '), ("+10%", '+'), ("Pin", 'p'), ("Find", '/'), ("Theme", 't'), ("Cmds", ':'), ("Quit", 'q')];
         for &(l, c) in if self.tab == 9 { &timer[..] } else { &normal[..] } {
-            let l = format!("[{l}]");
-            let n = l.len() as u16;
+            let n = l.len() as u16 + 2;
             if x + n >= w { break; }
-            put(o, x, h - 2, n, &l, t.accent, t.bg)?;
+            put(o, x, h - 2, n, &format!("[{l}]"), t.accent, t.bg)?;
             hits.push((x, h - 2, n, Hit::Key(c)));
             x += n + 1;
         }
@@ -469,9 +657,9 @@ impl App {
         let mut opts = vec![];
         if f == "subject" && !self.data["subjects"].as_array().map_or(true, |a| a.is_empty()) {
             opts.push("(none)".to_string());
-            opts.extend(self.data["subjects"].as_array().into_iter().flatten().map(|v| s(v, "title")));
+            opts.extend(self.data["subjects"].as_array().into_iter().flatten().map(|v| st(v, "title").to_string()));
         }
-        let mut cur = s(&item, f);
+        let mut cur = st(&item, f).to_string();
         if cur.is_empty() && f == "subject" { cur = self.subject.clone(); }
         let hint = if f == "due" { "due (YYYY-MM-DD or +days)" } else { f };
         self.open(hint, cur, opts, Act::Field { k, idx, n, item });
@@ -490,13 +678,13 @@ impl App {
                 if n + 1 < FIELDS[k].len() { self.field(k, idx, n + 1, item); return Ok(()); }
                 match idx {
                     Some(i) => {
-                        let old = s(self.item(k, i), "title");
+                        let old = st(self.item(k, i), "title").to_string();
                         if k == 1 {
-                            let new = s(&item, "title");
-                            for key in &KEYS[2..7] { for v in self.data[*key].as_array_mut().into_iter().flatten() { if s(v, "subject") == old { v["subject"] = json!(new); } } }
+                            let new = st(&item, "title").to_string();
+                            for key in &KEYS[2..7] { for v in self.data[*key].as_array_mut().into_iter().flatten() { if st(v, "subject") == old { v["subject"] = json!(new); } } }
                             if self.subject == old { self.subject = new; }
                         }
-                        self.data[KEYS[k]][i] = item;
+                        if let Some(slot) = self.data[KEYS[k]].get_mut(i) { *slot = item; }
                     }
                     None => self.push(k, item),
                 }
@@ -504,10 +692,21 @@ impl App {
             }
             Act::Search => { self.search = val; self.sel = 0; }
             Act::Ask => self.ask(val),
-            Act::Delete(k, i) => if val == "Yes" { if let Some(a) = self.data[KEYS[k]].as_array_mut() { a.remove(i); } self.save(); },
+            Act::Delete(k, i) => if val == "Yes" {
+                let removed = self.data[KEYS[k]].as_array_mut().filter(|a| i < a.len()).map(|a| a.remove(i));
+                if let Some(v) = removed {
+                    if k == 6 {
+                        // Keep the note body recoverable instead of leaving an orphan (or silently losing it).
+                        let p = self.note_path(&v);
+                        if p.exists() { let _ = fs::rename(&p, self.dir.join("backups").join(format!("deleted-{}.md", st(&v, "id")))); }
+                    }
+                    if k == 1 && self.subject == st(&v, "title") { self.subject.clear(); }
+                }
+                self.save();
+            },
             Act::Theme => if let Some(i) = self.themes.iter().position(|t| t.0 == val) { self.theme = i; self.data["theme"] = json!(val); self.save(); },
             Act::Palette => {
-                if let Some(i) = TABS.iter().position(|t| format!("Go: {t}") == val) { self.tab = i; self.sel = 0; }
+                if let Some(i) = val.strip_prefix("Go: ").and_then(|t| TABS.iter().position(|x| *x == t)) { self.tab = i; self.sel = 0; }
                 else if val == "Reload config" { self.load_config()?; }
                 else if val == INSTALL { self.status = install().unwrap_or_else(|e| format!("Install failed: {e}")); }
                 else { self.run_cmd(&val)?; }
@@ -521,23 +720,31 @@ impl App {
             Act::Pomo => {
                 let p: Vec<u64> = self.conf("pomodoro").split_whitespace().filter_map(|n| n.parse().ok()).collect();
                 let g = |i: usize, d: u64| p.get(i).copied().unwrap_or(d).clamp(1, 600);
+                let rounds = g(3, 4).min(12);
                 let mut q = vec![];
-                for r in 1..=g(3, 4).min(12) {
+                for r in 1..=rounds {
                     q.push((g(0, 25) * 60, format!("{val} #{r}"), true));
-                    q.push((if r == g(3, 4).min(12) { g(2, 15) } else { g(1, 5) } * 60, "Break".into(), false));
+                    q.push((if r == rounds { g(2, 15) } else { g(1, 5) } * 60, "Break".into(), false));
                 }
                 self.start(q);
             }
             Act::Plugin => {
-                let f: Function = self.lua.globals().get::<Table>("study")?.get("_cb")?;
-                if let Err(e) = f.call::<()>(val) { self.status = e.to_string(); }
+                self.sync_lua();
+                let study: Table = self.lua.globals().get("study")?;
+                let f: Option<Function> = study.get("_cb")?;
+                study.set("_cb", mlua::Value::Nil)?; // the callback may set a new one (chained questions)
+                if let Some(f) = f { if let Err(e) = f.call::<()>(val) { self.status = e.to_string(); } }
                 self.drain()?;
+                self.invalidate();
             }
         }
         Ok(())
     }
     fn push(&mut self, k: usize, mut item: Value) {
-        item["id"] = json!(Local::now().timestamp_micros().to_string());
+        // Unique even when a plugin adds several items within the same clock tick (ids name note files).
+        let id = Local::now().timestamp_micros().max(self.last_id + 1);
+        self.last_id = id;
+        item["id"] = json!(id.to_string());
         if let Some(a) = self.data[KEYS[k]].as_array_mut() { a.push(item); }
     }
     fn drain(&mut self) -> Result<(), Box<dyn Error>> {
@@ -545,22 +752,21 @@ impl App {
         let out: Vec<Vec<String>> = study.get::<Table>("_out")?.sequence_values::<Vec<String>>().collect::<Result<_, _>>()?;
         study.set("_out", self.lua.create_table()?)?;
         for m in out {
-            if m[0] == "notify" { self.status = m[1].clone(); }
-            else if m[0] == "ask" { self.open(&m[1], String::new(), vec![], Act::Plugin); }
-            else if m[0] == "show" {
-                let mut lines = m[2..].to_vec();
-                if lines.is_empty() { lines.push("Nothing yet".into()); }
-                self.open(&m[1], String::new(), lines, Act::Show);
-            }
-            else if m[0] == "reload" {
-                let mut d: Value = serde_json::from_str(&fs::read_to_string(self.dir.join("data.json"))?)?;
-                for k in KEYS.iter().filter(|k| !k.is_empty()) { if !d[*k].is_array() { d[*k] = json!([]); } }
-                self.data = d;
-                self.lua.globals().get::<Table>("study")?.set("data", self.lua.to_value(&self.data)?)?;
-            }
-            else if let Some(k) = KEYS.iter().position(|k| *k == m[1]).filter(|_| !m[1].is_empty()) {
-                self.push(k, json!({"title": m[2], "subject": m[3], "due": date(m[4].clone())}));
-                self.save();
+            let g = |i: usize| m.get(i).map_or("", String::as_str);
+            match g(0) {
+                "notify" => self.status = g(1).to_string(),
+                "ask" => self.open(g(1), String::new(), vec![], Act::Plugin),
+                "show" => {
+                    let mut lines = m.get(2..).unwrap_or_default().to_vec();
+                    if lines.is_empty() { lines.push("Nothing yet".into()); }
+                    self.open(g(1), String::new(), lines, Act::Show);
+                }
+                "reload" => { self.data = load_data(&self.dir.join("data.json"))?; self.touch(); }
+                "add" => if let Some(k) = KEYS.iter().position(|k| !k.is_empty() && *k == g(1)) {
+                    self.push(k, json!({"title": g(2), "subject": g(3), "due": date(g(4).to_string())}));
+                    self.save();
+                },
+                _ => {}
             }
         }
         Ok(())
@@ -570,8 +776,12 @@ impl App {
         if q.trim().is_empty() || self.rx.is_some() { return; }
         let Ok(key) = std::env::var("XAI_API_KEY") else { self.status = "Set XAI_API_KEY first".into(); return; };
         let model = std::env::var("GROK_MODEL").unwrap_or_else(|_| "grok-4.7".into());
-        self.chat.push(json!({"role": "user", "content": q}));
-        let body = json!({"model": model, "messages": self.chat});
+        self.chat.push((true, q));
+        if self.chat.len() > CHAT_KEEP { self.chat.drain(..self.chat.len() - CHAT_KEEP); }
+        // Only recent context is sent: keeps requests (and their JSON copies) small and avoids context-limit errors.
+        let msgs: Vec<Value> = self.chat[self.chat.len().saturating_sub(CHAT_SEND)..].iter()
+            .map(|(u, c)| json!({"role": if *u { "user" } else { "assistant" }, "content": c})).collect();
+        let body = json!({"model": model, "messages": msgs});
         let (tx, rx) = mpsc::channel();
         self.rx = Some(rx);
         self.status = "Asking Grok...".into();
@@ -583,24 +793,58 @@ impl App {
             let _ = tx.send(r);
         });
     }
+    /// Returns true if a reply (or failure) arrived.
+    fn poll_grok(&mut self) -> bool {
+        let r = match &self.rx { Some(rx) => rx.try_recv(), None => return false };
+        match r {
+            Ok(Ok(a)) => {
+                self.chat.push((false, a));
+                if self.chat.len() > CHAT_KEEP { self.chat.drain(..self.chat.len() - CHAT_KEEP); }
+                self.scroll = 0; self.status = "Grok replied".into();
+            }
+            Ok(Err(e)) => { self.chat.pop(); self.status = format!("Grok error: {e}"); }
+            // Worker died without answering: previously rx stayed Some forever and Grok could never be asked again.
+            Err(mpsc::TryRecvError::Disconnected) => { self.chat.pop(); self.status = "Grok request failed".into(); }
+            Err(mpsc::TryRecvError::Empty) => return false,
+        }
+        self.rx = None;
+        true
+    }
 
     fn edit_note(&mut self, i: usize) -> Result<(), Box<dyn Error>> {
         let path = self.note_path(self.item(6, i));
-        let ed = std::env::var("EDITOR").unwrap_or_else(|_| if cfg!(windows) { "notepad".into() } else { "nano".into() });
+        let ed = std::env::var("EDITOR").ok().filter(|e| !e.trim().is_empty())
+            .unwrap_or_else(|| if cfg!(windows) { "notepad".into() } else { "nano".into() });
+        // EDITOR may carry flags ("code -w"); but a bare path with spaces (C:\Program Files\...) must not be split.
+        let mut cmd = if Path::new(&ed).exists() { std::process::Command::new(&ed) } else {
+            let mut p = ed.split_whitespace();
+            let mut c = std::process::Command::new(p.next().unwrap_or("nano"));
+            c.args(p);
+            c
+        };
         term(false)?;
-        let r = std::process::Command::new(ed).arg(path).status();
+        let r = cmd.arg(&path).status();
         term(true)?;
-        if let Err(e) = r { self.status = format!("Editor failed: {e}"); }
+        self.invalidate(); // body, search hits and backlinks may have changed
+        match r {
+            Err(e) => self.status = format!("Editor failed: {e}"),
+            Ok(s) if !s.success() => self.status = "Editor exited with an error".into(),
+            _ => {}
+        }
         Ok(())
     }
 
     fn key(&mut self, code: KeyCode) -> Result<(), Box<dyn Error>> {
         if let Some(mut m) = self.modal.take() {
             match code {
-                KeyCode::Esc => return Ok(()),
+                KeyCode::Esc => { if matches!(m.act, Act::Plugin) { self.clear_cb(); } return Ok(()); }
                 KeyCode::Enter => { let v = m.opts.get(m.sel).cloned().unwrap_or(m.buf); return self.submit(v, m.act); }
                 KeyCode::Up => m.sel = m.sel.saturating_sub(1),
                 KeyCode::Down => m.sel = (m.sel + 1).min(m.opts.len().saturating_sub(1)),
+                KeyCode::PageUp => m.sel = m.sel.saturating_sub(10),
+                KeyCode::PageDown => m.sel = (m.sel + 10).min(m.opts.len().saturating_sub(1)),
+                KeyCode::Home if !m.opts.is_empty() => m.sel = 0,
+                KeyCode::End if !m.opts.is_empty() => m.sel = m.opts.len() - 1,
                 KeyCode::Backspace => { m.buf.pop(); }
                 KeyCode::Char(c) if m.opts.is_empty() => m.buf.push(c),
                 _ => {}
@@ -611,12 +855,12 @@ impl App {
         let cur = self.rows().get(self.sel).copied();
         match code {
             KeyCode::Char('q') => self.quit = true,
-            KeyCode::Tab => { let b = self.bar(); self.tab = b[b.iter().position(|&i| i == self.tab).map_or(0, |i| (i + 1) % b.len())]; self.sel = 0; }
+            KeyCode::Tab => { let b = &self.tabs; self.tab = b[b.iter().position(|&i| i == self.tab).map_or(0, |i| (i + 1) % b.len())]; self.sel = 0; }
             KeyCode::Char('a') if self.tab == 9 => self.open("[Mon] [14:30] minutes label", String::new(), vec![], Act::Block),
             KeyCode::Enter | KeyCode::Char('\n') if self.tab == 9 => if let Some(b) = self.blocks().get(self.sel).and_then(|b| Self::parse(b)) { self.start(vec![(b.2 * 60, b.3, true)]) },
             KeyCode::Char('d') if self.tab == 9 => { let mut b = self.blocks(); if self.sel < b.len() { b.remove(self.sel); self.data["timers"] = json!(b); self.save(); } }
             KeyCode::Char('o') => self.open("Pomodoro for what?", String::new(), vec![], Act::Pomo),
-            KeyCode::Char('p') if self.tab == 9 => { self.paused = !self.paused; self.last = Instant::now(); }
+            KeyCode::Char('p') if self.tab == 9 => { self.paused = !self.paused; self.last = SystemTime::now(); }
             KeyCode::Char('s') if self.tab == 9 => self.next_block(false),
             KeyCode::Char('x') if self.tab == 9 => { self.next_block(false); self.queue.clear(); self.status = "Timer stopped".into(); }
             KeyCode::Up => if self.tab == 7 { self.scroll += 1 } else { self.sel = self.sel.saturating_sub(1) },
@@ -631,15 +875,16 @@ impl App {
             KeyCode::Enter | KeyCode::Char(' ') if self.tab == 8 => self.activate()?,
             KeyCode::Enter => match cur {
                 Some((6, i)) => self.edit_note(i)?,
-                Some((1, i)) => { self.subject = s(self.item(1, i), "title"); self.tab = 0; self.sel = 0; }
+                Some((1, i)) => { self.subject = st(self.item(1, i), "title").to_string(); self.tab = 0; self.sel = 0; }
                 Some((k, i)) => self.field(k, Some(i), 0, self.item(k, i).clone()),
                 None => {}
             },
             KeyCode::Char('d') => if let Some((k, i)) = cur { self.open("Delete this item?", "No".into(), vec!["No".into(), "Yes".into()], Act::Delete(k, i)) },
             KeyCode::Char(c @ (' ' | 'p' | '+')) => if let Some((k, i)) = cur {
-                let v = &mut self.data[KEYS[k]][i];
-                if c == '+' { let p = (s(v, "progress").parse::<u32>().unwrap_or(0) + 10).min(100); v["progress"] = json!(p.to_string()); }
-                else { let f = if c == 'p' { "pin" } else { "done" }; let n = if s(v, f) == "1" { "0" } else { "1" }; v[f] = json!(n); }
+                if let Some(v) = self.data[KEYS[k]].get_mut(i) {
+                    if c == '+' { let p = (st(v, "progress").parse::<u32>().unwrap_or(0) + 10).min(100); v["progress"] = json!(p.to_string()); }
+                    else { let f = if c == 'p' { "pin" } else { "done" }; let n = if st(v, f) == "1" { "0" } else { "1" }; v[f] = json!(n); }
+                }
                 self.save();
             },
             KeyCode::Char('/') => self.open("Search (empty clears)", self.search.clone(), vec![], Act::Search),
@@ -659,43 +904,69 @@ impl App {
     }
 
     fn click(&mut self, x: u16, y: u16) -> Result<(), Box<dyn Error>> {
-        let Some(hit) = self.hits.iter().find(|h| h.1 == y && x >= h.0 && x < h.0 + h.2).map(|h| h.3.clone()) else { return Ok(()) };
+        let Some(hit) = self.hits.iter().find(|h| h.1 == y && x >= h.0 && x < h.0 + h.2).map(|h| h.3) else { return Ok(()) };
         match hit {
             Hit::Tab(i) => { self.tab = i; self.sel = 0; if i == 7 { self.status = "Press a to ask Grok".into(); } }
-            Hit::Subject(n) => { self.subject = n; self.tab = 0; self.sel = 0; }
+            Hit::Subject(n) => {
+                self.subject = if n == 0 { String::new() } else { st(&self.data["subjects"][n - 1], "title").to_string() };
+                self.tab = 0; self.sel = 0;
+            }
             Hit::Row(n) => if self.tab == 8 { self.sel = n; self.activate()? } else if n == self.sel { self.key(KeyCode::Enter)? } else { self.sel = n },
             Hit::Key(c) => self.key(KeyCode::Char(c))?,
-            Hit::Pick(i) => if let Some(m) = self.modal.take() { let v = m.opts[i].clone(); self.submit(v, m.act)? },
+            Hit::Pick(i) => if let Some(m) = self.modal.take() {
+                match m.opts.get(i).cloned() { Some(v) => self.submit(v, m.act)?, None => self.modal = Some(m) }
+            },
         }
         Ok(())
     }
 
+    /// Returns true if the screen needs a redraw.
+    fn handle(&mut self, ev: Event) -> Result<bool, Box<dyn Error>> {
+        match ev {
+            Event::Key(k) if k.kind == KeyEventKind::Press => {
+                // Ctrl+letter used to act like the bare letter (Ctrl+D opened Delete). AltGr arrives as Ctrl+Alt
+                // on Windows, so only plain Ctrl is filtered. Some terminals (incl. iPad ones) send ^H/^J/^M.
+                let m = k.modifiers;
+                let code = if m.contains(KeyModifiers::CONTROL) && !m.contains(KeyModifiers::ALT) {
+                    match k.code {
+                        KeyCode::Char('c') => { self.quit = true; return Ok(false); }
+                        KeyCode::Char('h') => KeyCode::Backspace,
+                        KeyCode::Char('j' | 'm') => KeyCode::Enter,
+                        KeyCode::Char(_) => return Ok(false),
+                        c => c,
+                    }
+                } else { k.code };
+                self.key(code)?;
+            }
+            Event::Mouse(m) => match m.kind {
+                MouseEventKind::Down(MouseButton::Left) => self.click(m.column, m.row)?,
+                MouseEventKind::ScrollUp => self.key(KeyCode::Up)?,
+                MouseEventKind::ScrollDown => self.key(KeyCode::Down)?,
+                _ => return Ok(false),
+            },
+            Event::Resize(..) => {}
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
     fn run(&mut self) -> Result<(), Box<dyn Error>> {
-        let mut out = io::stdout();
+        // One big buffer: a frame goes out in a couple of write() calls instead of dozens of 1 KB line-buffer flushes.
+        let mut out = BufWriter::with_capacity(32 * 1024, io::stdout());
         let mut dirty = true;
         while !self.quit {
-            if let Some(r) = self.rx.as_ref().and_then(|r| r.try_recv().ok()) {
-                self.rx = None;
-                match r {
-                    Ok(a) => { self.chat.push(json!({"role": "assistant", "content": a})); self.scroll = 0; self.status = "Grok replied".into(); }
-                    Err(e) => { self.chat.pop(); self.status = format!("Grok error: {e}"); }
-                }
-                dirty = true;
-            }
-            let shown = self.clock();
-            if self.tick() || self.clock() != shown { dirty = true; }
+            dirty |= self.poll_grok();
+            dirty |= self.tick();
             if dirty { self.draw(&mut out)?; dirty = false; }
-            if event::poll(Duration::from_millis(200))? {
-                dirty = true;
-                match event::read()? {
-                    Event::Key(k) if k.kind == KeyEventKind::Press => self.key(k.code)?,
-                    Event::Mouse(m) => match m.kind {
-                        MouseEventKind::Down(MouseButton::Left) => self.click(m.column, m.row)?,
-                        MouseEventKind::ScrollUp => self.key(KeyCode::Up)?,
-                        MouseEventKind::ScrollDown => self.key(KeyCode::Down)?,
-                        _ => dirty = false,
-                    },
-                    _ => {}
+            if event::poll(self.timeout())? {
+                // Handle every queued event before redrawing once (pastes, wheel bursts, key repeat).
+                loop {
+                    match self.handle(event::read()?) {
+                        Ok(d) => dirty |= d,
+                        // A failing plugin/command shows an error instead of killing the app.
+                        Err(e) => { self.status = format!("Error: {e}"); dirty = true; }
+                    }
+                    if self.quit || !event::poll(Duration::ZERO)? { break; }
                 }
             }
         }
@@ -719,6 +990,9 @@ fn install() -> Result<String, Box<dyn Error>> {
 fn main() -> Result<(), Box<dyn Error>> {
     if std::env::args().any(|a| a == "--install") { println!("{}", install()?); return Ok(()); }
     let mut app = App::new()?;
+    // A panic used to leave the terminal in raw mode with the mouse captured. Restore it first, then report.
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| { let _ = term(false); hook(info); }));
     term(true)?;
     let r = app.run();
     term(false)?;
