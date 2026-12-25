@@ -15,7 +15,7 @@ input,button{font:inherit;background:var(--bg);color:var(--fg);border:1px solid 
 <h2 id="install">$ install</h2><div class="box"><a class="btn" id="repo">[ Get it on Git ]</a><a class="btn" id="zip">[ Download ZIP ]</a>
 <pre id="clone"></pre><p>Then follow the steps for your system below.</p></div>
 <section id="guide"><h1>studytui</h1>
-<p>A lightweight study manager for the terminal: subjects, tasks, exams, assignments, projects, notes, a timer, Grok AI, themes and Lua plugins. Mouse and keyboard both work. Runs on Linux, macOS and Windows.</p>
+<p>A lightweight study manager for the terminal: subjects, tasks, exams, assignments, projects, notes, a timer, Groq AI, themes and Lua plugins. Mouse and keyboard both work. Runs on Linux, macOS and Windows.</p>
 <h2>1. Install</h2>
 <p>You need two folders side by side: <code>studytui</code> (app) and <code>studytui-plugins</code>.</p>
 <h3>Linux</h3>
@@ -72,7 +72,7 @@ input,button{font:inherit;background:var(--bg);color:var(--fg);border:1px solid 
 <tbody>
 <tr>
 <td><code>a</code></td>
-<td>Add (on Grok: ask)</td>
+<td>Add (on Groq: ask)</td>
 </tr>
 <tr>
 <td><code>e</code> / <code>Enter</code></td>
@@ -100,7 +100,7 @@ input,button{font:inherit;background:var(--bg);color:var(--fg);border:1px solid 
 </tr>
 <tr>
 <td><code>g</code></td>
-<td>Ask Grok</td>
+<td>Ask Groq</td>
 </tr>
 <tr>
 <td><code>o</code></td>
@@ -206,11 +206,11 @@ pomodoro = 25 5 15 4
 end)
 </code></pre>
 <p>Also available: <code>study.home(fn)</code>, <code>study.add(kind, title, subject, due)</code>, <code>study.show(title, lines)</code>, <code>study.lines/write/append(name, ...)</code>, <code>study.open(path)</code>, <code>study.data</code>, <code>study.current</code>, <code>study.dir</code>, <code>study.os</code>.</p>
-<h2>9. Grok AI (optional, paid API)</h2>
-<p>Get a key from xAI, then set it before starting:
-- Linux/macOS: <code>export XAI_API_KEY="key"</code> (add to your shell file to keep it)
-- Windows: <code>setx XAI_API_KEY "key"</code>, then open a new terminal</p>
-<p><code>GROK_MODEL</code> changes the model. Your questions are sent to xAI.</p>
+<h2>9. Groq AI (optional, free tier with limits)</h2>
+<p>Get a key from Groq, then set it before starting:
+- Linux/macOS: <code>export GROQ_API_KEY="key"</code> (add to your shell file to keep it)
+- Windows: <code>setx GROQ_API_KEY "key"</code>, then open a new terminal</p>
+<p><code>GROQ_MODEL</code> changes the model. Your questions are sent to Groq.</p>
 <h2>10. Data, backup and removal</h2>
 <p>Everything is in <code>.studytui</code> in your home folder. Copy it to back up or move computers. To uninstall, run <code>cargo uninstall studytui</code>, then delete that folder if you no longer want your data.</p>
 <h2>11. Troubleshooting</h2>

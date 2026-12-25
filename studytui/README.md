@@ -1,6 +1,6 @@
 # studytui
 
-A lightweight study manager for the terminal: subjects, tasks, exams, assignments, projects, notes, a timer, Grok AI, themes and Lua plugins. Mouse and keyboard both work. Runs on Linux, macOS and Windows.
+A lightweight study manager for the terminal: subjects, tasks, exams, assignments, projects, notes, a timer, Groq AI, themes and Lua plugins. Mouse and keyboard both work. Runs on Linux, macOS and Windows.
 
 ## 1. Install
 
@@ -48,14 +48,14 @@ You need two folders side by side: `studytui` (app) and `studytui-plugins`.
 
 | Key | Action |
 |---|---|
-| `a` | Add (on Grok: ask) |
+| `a` | Add (on Groq: ask) |
 | `e` / `Enter` | Edit or open |
 | `d` | Delete |
 | `Space` | Mark done |
 | `+` | Progress +10% |
 | `p` | Pin (on Timer: pause) |
 | `/` | Search (empty clears) |
-| `g` | Ask Grok |
+| `g` | Ask Groq |
 | `o` | Start Pomodoro |
 | `t` | Theme |
 | `:` | Command menu |
@@ -124,12 +124,12 @@ end)
 ```
 Also available: `study.home(fn)`, `study.add(kind, title, subject, due)`, `study.show(title, lines)`, `study.lines/write/append(name, ...)`, `study.open(path)`, `study.data`, `study.current`, `study.dir`, `study.os`.
 
-## 9. Grok AI (optional, paid API)
-Get a key from xAI, then set it before starting:
-- Linux/macOS: `export XAI_API_KEY="key"` (add to your shell file to keep it)
-- Windows: `setx XAI_API_KEY "key"`, then open a new terminal
+## 9. Groq AI (optional, free tier with limits)
+Get a key from Groq, then set it before starting:
+- Linux/macOS: `export GROQ_API_KEY="key"` (add to your shell file to keep it)
+- Windows: `setx GROQ_API_KEY "key"`, then open a new terminal
 
-`GROK_MODEL` changes the model. Your questions are sent to xAI.
+`GROQ_MODEL` changes the model. Your questions are sent to Groq.
 
 ## 10. Data, backup and removal
 Everything is in `.studytui` in your home folder. Copy it to back up or move computers. To uninstall, run `cargo uninstall studytui`, then delete that folder if you no longer want your data.
