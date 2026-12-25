@@ -2,6 +2,15 @@
 
 A lightweight study manager for the terminal: subjects, tasks, exams, assignments, projects, notes, a timer, Grok AI, themes and Lua plugins. Mouse and keyboard both work. Runs on Linux, macOS and Windows.
 
+## A note from the developer
+
+This is my first large Rust project, so please expect a fair share of errors. If you find any, email me at vgtarun@icloud.com or tarunstudy2009@gmail.com.
+If you have a feature idea, please try building it yourself, ideally as a plugin, since studytui supports Lua plugins. If it's essential functionality, I'll do my best to help.
+Contributing: please don't use AI to write code for this project, as AI-written code will be rejected. Treat it as a chance to learn how to contribute. Using AI for READMEs and other documentation is fine, since it saves time.
+Hey and please dont barge me to add Vim commands! cause I myself never used vim I use fresh IDE and this project took many inspiration from its design language and way of working !
+
+I hope you enjoy the software!
+
 ## 1. Install
 
 You need two folders side by side: `studytui` (app) and `studytui-plugins`.
