@@ -1,6 +1,6 @@
 [package]
 name = "studytui"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 
 [dependencies]
@@ -9,6 +9,8 @@ serde_json = "1"
 chrono = "0.4"
 ureq = { version = "2", features = ["json"] }
 mlua = { version = "0.10", features = ["lua54", "vendored", "serialize"] }
+
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 
 [profile.release]
 opt-level = "z"

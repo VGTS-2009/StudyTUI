@@ -1,4 +1,5 @@
-use chrono::{Duration as Days, Local, NaiveDate};
+mod editor;
+use chrono::{Datelike, Duration as Days, Local, NaiveDate};
 use crossterm::{cursor, event::{self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEventKind, MouseButton, MouseEventKind}, execute, queue, style::{Color, Print, SetBackgroundColor, SetForegroundColor}, terminal::{self, EnterAlternateScreen, LeaveAlternateScreen}};
 use mlua::{Function, Lua, LuaSerdeExt, Table};
 use serde_json::{json, Value};
@@ -73,7 +74,7 @@ fn date(t: String) -> String {
 }
 
 #[derive(Clone)]
-enum Act { Field { k: usize, idx: Option<usize>, n: usize, item: Value }, Search, Ask, Delete(usize, usize), Theme, Palette, Plugin, Show, Block, Pomo, GroqKey, Run(String) }
+enum Act { Field { k: usize, idx: Option<usize>, n: usize, item: Value }, Search, Ask, Delete(usize, usize), Theme, Palette, Plugin, Show, Block, Pomo, GroqKey, Run(String), Custom, TaskPick, TaskMin(String) }
 struct Modal { title: String, buf: String, opts: Vec<String>, sel: usize, act: Act }
 #[derive(Clone)]
 enum Hit { Tab(usize), Subject(String), Row(usize), Key(char), Pick(usize) }
@@ -84,7 +85,7 @@ struct App {
     hits: Vec<(u16, u16, u16, Hit)>, modal: Option<Modal>, lua: Lua,
     chat: Vec<Value>, rx: Option<mpsc::Receiver<Result<String, String>>>, scroll: usize, quit: bool,
     plugins: Vec<(String, bool, Vec<String>)>, note_id: String,
-    cfg: Vec<(String, String)>, queue: Vec<(u64, String, bool)>, left: Duration, last: Instant, paused: bool, fired: String, newer: Option<mpsc::Receiver<Option<String>>>, available: Option<String>, asked: bool,
+    cfg: Vec<(String, String)>, queue: Vec<(u64, String, bool)>, left: Duration, last: Instant, paused: bool, fired: String, newer: Option<mpsc::Receiver<Option<String>>>, available: Option<String>, asked: bool, editor: Option<editor::Editor>, total: u64,
 }
 
 fn put(o: &mut impl Write, x: u16, y: u16, w: u16, text: &str, fg: Color, bg: Color) -> io::Result<()> {
@@ -101,8 +102,8 @@ fn wrap(t: &str, w: usize) -> Vec<String> {
     out
 }
 fn term(on: bool) -> io::Result<()> {
-    if on { terminal::enable_raw_mode()?; execute!(io::stdout(), EnterAlternateScreen, EnableMouseCapture, cursor::Hide) }
-    else { execute!(io::stdout(), DisableMouseCapture, LeaveAlternateScreen, cursor::Show)?; terminal::disable_raw_mode() }
+    if on { terminal::enable_raw_mode()?; execute!(io::stdout(), EnterAlternateScreen, EnableMouseCapture, event::EnableBracketedPaste, cursor::Hide) }
+    else { execute!(io::stdout(), event::DisableBracketedPaste, DisableMouseCapture, LeaveAlternateScreen, cursor::Show)?; terminal::disable_raw_mode() }
 }
 
 impl App {
@@ -145,7 +146,7 @@ impl App {
         }
         let theme = themes.iter().position(|t| Some(t.0.as_str()) == data["theme"].as_str()).unwrap_or(0);
         let status = "Click or press a to add. : palette, q quit".to_string();
-        let mut app = App { dir, data, themes, theme, tab: 0, sel: 0, subject: String::new(), search: String::new(), status, hits: vec![], modal: None, lua: Lua::new(), chat: vec![], rx: None, scroll: 0, quit: false, plugins: vec![], note_id: String::new(), cfg: vec![], queue: vec![], left: Duration::ZERO, last: Instant::now(), paused: false, fired: String::new(), newer: None, available: None, asked: false };
+        let mut app = App { dir, data, themes, theme, tab: 0, sel: 0, subject: String::new(), search: String::new(), status, hits: vec![], modal: None, lua: Lua::new(), chat: vec![], rx: None, scroll: 0, quit: false, plugins: vec![], note_id: String::new(), cfg: vec![], queue: vec![], left: Duration::ZERO, last: Instant::now(), paused: false, fired: String::new(), newer: None, available: None, asked: false, editor: None, total: 0 };
         app.load_config()?;
         if app.conf("check_updates") != "false" { app.check(false); }
         app.load_plugins()?;
@@ -174,7 +175,8 @@ impl App {
     }
     fn start(&mut self, q: Vec<(u64, String, bool)>) {
         self.queue = q;
-        self.left = Duration::from_secs(self.queue.first().map_or(0, |b| b.0));
+        self.total = self.queue.first().map_or(0, |b| b.0);
+        self.left = Duration::from_secs(self.total);
         self.last = Instant::now();
         self.paused = false;
     }
@@ -372,6 +374,8 @@ impl App {
         put(o, mx, 1, mw, &head, t.accent, t.bg)?;
         let mut top = 2;
         if self.tab == 0 {
+            put(o, mx, top, mw, &self.hours(), t.accent, t.bg)?;
+            top += 1;
             if let Ok(fs) = self.lua.globals().get::<Table>("study").and_then(|s| s.get::<Table>("_home")) {
                 for f in fs.sequence_values::<Function>().flatten() {
                     let line = f.call::<String>(()).unwrap_or_else(|e| e.to_string());
@@ -390,14 +394,24 @@ impl App {
             let start = lines.len().saturating_sub(room + self.scroll);
             for (i, l) in lines.iter().skip(start).take(room).enumerate() { put(o, mx, top + i as u16, mw, l, t.fg, t.bg)?; }
         } else if self.tab == 9 {
+            const DIGITS: [&str; 11] = ["████ ██ ██ ████", "  █  █  █  █  █", "███  █████  ███", "███  ████  ████", "█ ██ ████  █  █", "████  ███  ████", "████  ████ ████", "███  █  █  █  █", "████ █████ ████", "████ ████  ████", "    █     █    "];
+            let left = if self.queue.is_empty() { 0 } else { self.left.as_secs() };
+            let text = format!("{:02}:{:02}", left / 60, left % 60);
+            for row in 0..5 {
+                let line: String = text.chars().map(|c| { let d = c.to_digit(10).unwrap_or(10) as usize; DIGITS[d].chars().skip(row * 3).take(3).map(|p| format!("{p}{p}")).collect::<String>() + "  " }).collect();
+                put(o, mx, 2 + row as u16, mw, &line, if self.paused { t.fg } else { t.accent }, t.bg)?;
+            }
+            let done = if self.total == 0 { 0 } else { (self.total.saturating_sub(left) * 30 / self.total) as usize };
+            let name = self.queue.first().map_or("Idle: press c for a custom timer or f for a task".to_string(), |b| format!("{}{}", b.1, if self.paused { " (paused)" } else { "" }));
+            put(o, mx, 7, mw, &format!("{}{}", "█".repeat(done), "░".repeat(30 - done)), t.warn, t.bg)?;
+            put(o, mx, 8, mw, &name, t.fg, t.bg)?;
+            put(o, mx, 9, mw, &self.hours(), t.accent, t.bg)?;
             let b = self.blocks();
             self.sel = self.sel.min(b.len().saturating_sub(1));
-            put(o, mx, top, mw, &format!("Now: {}", self.queue.first().map_or("idle".to_string(), |_| self.clock())), t.warn, t.bg)?;
-            put(o, mx, top + 1, mw, "Add: [Mon] [14:30] minutes label. Enter starts a block.", t.fg, t.bg)?;
-            let room = (h - top - 5) as usize;
+            let room = h.saturating_sub(13) as usize;
             let first = self.sel.saturating_sub(room.saturating_sub(1));
             for (n, l) in b.iter().enumerate().skip(first).take(room) {
-                let y = top + 3 + (n - first) as u16;
+                let y = 11 + (n - first) as u16;
                 put(o, mx, y, mw, l, t.fg, if n == self.sel { t.sel } else { t.bg })?;
                 hits.push((mx, y, mw, Hit::Row(n)));
             }
@@ -433,8 +447,8 @@ impl App {
             }
         }
         let mut x = 1;
-        let timer = [("Add", 'a'), ("Start", '\n'), ("Pomodoro", 'o'), ("Pause", 'p'), ("Skip", 's'), ("Stop", 'x'), ("Del", 'd'), ("Cmds", ':'), ("Quit", 'q')];
-        let normal = [("Add/Ask", 'a'), ("Edit", 'e'), ("Del", 'd'), ("Done", ' '), ("+10%", '+'), ("Pin", 'p'), ("Find", '/'), ("Theme", 't'), ("Cmds", ':'), ("Quit", 'q')];
+        let timer = [("Plan", 'a'), ("Start", '\n'), ("Custom", 'c'), ("Task", 'f'), ("+5m", '+'), ("Pomo", 'o'), ("Pause", 'p'), ("Skip", 's'), ("Stop", 'x'), ("Del", 'd'), ("Cmds", ':'), ("Quit", 'q')];
+        let normal = [("Add/Ask", 'a'), ("Edit", 'e'), ("Del", 'd'), ("Done", ' '), ("+10%", '+'), ("Timer", 'i'), ("Pin", 'p'), ("Find", '/'), ("Theme", 't'), ("Cmds", ':'), ("Quit", 'q')];
         let grok = [("Ask", 'a'), ("Set API key", 'k'), ("Theme", 't'), ("Cmds", ':'), ("Quit", 'q')];
         for &(l, c) in if self.tab == 9 { &timer[..] } else if self.tab == 7 { &grok[..] } else { &normal[..] } {
             let l = format!("[{l}]");
@@ -512,7 +526,10 @@ impl App {
                         }
                         self.data[KEYS[k]][i] = item;
                     }
-                    None => self.push(k, item),
+                    None => {
+                        self.push(k, item);
+                        if k == 6 { let n = self.data["notes"].as_array().map_or(0, |a| a.len()); self.save(); self.edit_note(n.saturating_sub(1))?; }
+                    }
                 }
                 self.save();
             }
@@ -531,6 +548,17 @@ impl App {
                 else { self.run_cmd(&val)?; }
             }
             Act::Show => {}
+            Act::Custom => {
+                let mut w = val.splitn(2, ' ');
+                let time = w.next().unwrap_or("");
+                // "25", "25:30" or "1h30"
+                let secs = if let Some((h, m)) = time.split_once('h') { h.parse::<u64>().ok().map(|h| h.min(10) * 3600 + m.parse::<u64>().unwrap_or(0).min(59) * 60) }
+                    else if let Some((m, s)) = time.split_once(':') { m.parse::<u64>().ok().map(|m| m.min(600) * 60 + s.parse::<u64>().unwrap_or(0).min(59)) }
+                    else { time.parse::<u64>().ok().map(|m| m.min(600) * 60) };
+                match secs { Some(n) if n > 0 => { self.start(vec![(n, w.next().unwrap_or("Study").to_string(), true)]); self.tab = 9; } _ => self.status = "Use minutes, mm:ss or 1h30".into() }
+            }
+            Act::TaskPick => self.open(&format!("Minutes for {val}"), "25".into(), vec![], Act::TaskMin(val)),
+            Act::TaskMin(name) => self.submit(format!("{} {name}", val.trim()), Act::Custom)?,
             Act::Run(a) => if val == "Yes" { self.update(&a)?; },
             Act::GroqKey => {
                 let path = self.dir.join("groq.key");
@@ -675,15 +703,23 @@ impl App {
     }
 
     fn edit_note(&mut self, i: usize) -> Result<(), Box<dyn Error>> {
-        let path = self.note_path(self.item(6, i));
-        let ed = std::env::var("EDITOR").unwrap_or_else(|_| if cfg!(windows) { "notepad".into() } else { "nano".into() });
-        term(false)?;
-        let r = std::process::Command::new(ed).arg(path).status();
-        term(true)?;
-        if let Err(e) = r { self.status = format!("Editor failed: {e}"); }
+        self.note_id = s(self.item(6, i), "id");
+        self.editor = Some(editor::Editor::new(self.note_path(self.item(6, i)), self.dir.join("files"))?);
         Ok(())
     }
-
+    fn studied(&self) -> (u64, u64) {
+        let today = Local::now().date_naive();
+        let monday = today - Days::days(today.weekday().num_days_from_monday() as i64);
+        let mut t = (0, 0);
+        for l in fs::read_to_string(self.dir.join("focus.txt")).unwrap_or_default().lines() {
+            let mut w = l.split_whitespace();
+            let (Some(Ok(d)), Some(Ok(m))) = (w.next().map(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d")), w.next().map(|m| m.parse::<u64>())) else { continue };
+            if d == today { t.0 += m; }
+            if d >= monday && d <= today { t.1 += m; }
+        }
+        t
+    }
+    fn hours(&self) -> String { let (d, w) = self.studied(); format!("Studied today: {}h {:02}m    This week: {}h {:02}m", d / 60, d % 60, w / 60, w % 60) }
     fn key(&mut self, code: KeyCode) -> Result<(), Box<dyn Error>> {
         if let Some(mut m) = self.modal.take() {
             match code {
@@ -709,6 +745,13 @@ impl App {
             KeyCode::Char('a') if self.tab == 9 => self.open("[Mon] [14:30] minutes label", String::new(), vec![], Act::Block),
             KeyCode::Enter | KeyCode::Char('\n') if self.tab == 9 => if let Some(b) = self.blocks().get(self.sel).and_then(|b| Self::parse(b)) { self.start(vec![(b.2 * 60, b.3, true)]) },
             KeyCode::Char('d') if self.tab == 9 => { let mut b = self.blocks(); if self.sel < b.len() { b.remove(self.sel); self.data["timers"] = json!(b); self.save(); } }
+            KeyCode::Char('c') => self.open("Time (25, 25:30 or 1h30) and label", String::new(), vec![], Act::Custom),
+            KeyCode::Char('i') => match cur { Some((k @ 2..=5, i)) => { let n = s(self.item(k, i), "title"); self.open(&format!("Minutes for {n}"), "25".into(), vec![], Act::TaskMin(n)) } _ => self.status = "Select a task, exam, assignment or project".into() },
+            KeyCode::Char('f') if self.tab == 9 => {
+                let list: Vec<String> = (2..6).flat_map(|k| self.data[KEYS[k]].as_array().into_iter().flatten()).filter(|v| s(v, "done") != "1").map(|v| s(v, "title")).collect();
+                if list.is_empty() { self.status = "No open tasks yet".into(); } else { self.open("Time which task?", String::new(), list, Act::TaskPick); }
+            }
+            KeyCode::Char('+') if self.tab == 9 => if !self.queue.is_empty() { self.queue[0].0 += 300; self.total += 300; self.left += Duration::from_secs(300); },
             KeyCode::Char('o') => self.open("Pomodoro for what?", String::new(), vec![], Act::Pomo),
             KeyCode::Char('p') if self.tab == 9 => { self.paused = !self.paused; self.last = Instant::now(); }
             KeyCode::Char('s') if self.tab == 9 => self.next_block(false),
@@ -779,7 +822,7 @@ impl App {
                 }
                 dirty = true;
             }
-            if self.modal.is_none() {
+            if self.modal.is_none() && self.editor.is_none() {
                 if let Some(r) = self.newer.as_ref().and_then(|r| r.try_recv().ok()) {
                     self.newer = None;
                     match r {
@@ -793,10 +836,34 @@ impl App {
             }
             let shown = self.clock();
             if self.tick() || self.clock() != shown { dirty = true; }
-            if dirty { self.draw(&mut out)?; dirty = false; }
+            if dirty {
+                let clock = self.clock();
+                match &mut self.editor {
+                    Some(e) => { let (w, h) = terminal::size()?; if w >= 40 && h >= 10 { let th = self.themes[self.theme].1; e.draw(&mut out, w, h, th, &clock)?; } }
+                    None => self.draw(&mut out)?,
+                }
+                dirty = false;
+            }
             if event::poll(Duration::from_millis(200))? {
                 dirty = true;
-                match event::read()? {
+                let ev = event::read()?;
+                if let Some(e) = &mut self.editor {
+                    let close = match ev {
+                        Event::Key(k) if k.kind == KeyEventKind::Press => e.key(k),
+                        Event::Paste(p) => { e.paste(&p); false }
+                        Event::Mouse(m) => match m.kind {
+                            MouseEventKind::Down(MouseButton::Left) => e.click(m.column, m.row),
+                            MouseEventKind::ScrollUp => { e.scroll(false, m.column); false }
+                            MouseEventKind::ScrollDown => { e.scroll(true, m.column); false }
+                            _ => false,
+                        },
+                        _ => false,
+                    };
+                    if close { self.editor = None; self.status = "Note saved".into(); }
+                    continue;
+                }
+                match ev {
+                    Event::Paste(p) => if let Some(m) = &mut self.modal { m.buf += p.trim(); },
                     Event::Key(k) if k.kind == KeyEventKind::Press => self.key(k.code)?,
                     Event::Mouse(m) => match m.kind {
                         MouseEventKind::Down(MouseButton::Left) => self.click(m.column, m.row)?,
