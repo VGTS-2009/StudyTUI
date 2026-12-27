@@ -11,6 +11,10 @@ Hey and please dont barge me to add Vim commands! cause I myself never used vim 
 
 I hope you enjoy the software!
 
+## Showcase ( Requested) 
+[![STUDYTUI Showcase](https://youtube.com)](https://youtu.be/sOw2Nk9UqS4)
+
+
 ## 1. Install
 
 You need two folders side by side: `studytui` (app) and `studytui-plugins`.
